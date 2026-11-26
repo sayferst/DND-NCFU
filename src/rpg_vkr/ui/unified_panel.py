@@ -221,8 +221,10 @@ def install(window, layout):
 
 @for_session
 def refresh(window):
+    from rpg_vkr.ui.navigation_policy import chat_only
+
     enabled = getattr(window._session, "is_unified", False)
-    window.unified_group.setVisible(enabled)
+    window.unified_group.setVisible(enabled and not chat_only(window))
     if not enabled:
         return
     from rpg_vkr.domain.unified import level, proficiency
@@ -397,7 +399,9 @@ def refresh(window):
 
 
 def run(window, command, args):
-    if not getattr(window._session, "is_unified", False):
+    from rpg_vkr.ui.navigation_policy import chat_only
+
+    if chat_only(window) or not getattr(window._session, "is_unified", False):
         return
     try:
         turn = window._session.perform_gameplay(command, args, "ui_" + uuid.uuid4().hex)

@@ -457,22 +457,18 @@ def register(catalog, world, record):
     return result, expanded
 
 
-def validate_plan_properties(catalog, world, plan, *, turn_index, aliases=None):
-    """Apply represented physical properties to any registered type, irrespective of its name."""
-    from rpg_vkr.domain.interactions import WorldPlan, apply_plan
-
+def item_properties(catalog, world, aliases):
     definitions = {d.id: d for d in catalog.definitions}
     entities = {e.id: e for e in catalog.entities}
+    things = {thing.id: thing for thing in world.things}
     defaults = {"apples": "type_apple", "produce_basket": "type_basket"}
-    aliases = dict(aliases or {})
-    aliases.update({f"split_{turn_index}_{j}": step.target for j, step in enumerate(plan.steps)})
 
     def properties(id):
         seen = set()
         while id in aliases and id not in seen:
             seen.add(id)
             id = aliases[id]
-        thing = next((t for t in world.things if t.id == id), None)
+        thing = things.get(id)
         if thing and thing.resource:
             from rpg_vkr.domain.resources import properties as resource_properties
 
@@ -486,11 +482,19 @@ def validate_plan_properties(catalog, world, plan, *, turn_index, aliases=None):
             values.update({k: v for k, v in (e.state or {}).items() if k in {"open", "locked"}})
         return values
 
+    return properties
+
+
+def validate_plan_properties(catalog, world, plan, *, turn_index, aliases=None):
+    """Apply represented physical properties to any registered type, irrespective of its name."""
+    from rpg_vkr.domain.interactions import apply_plan
+
+    aliases = dict(aliases or {})
+    aliases.update({f"split_{turn_index}_{j}": step.target for j, step in enumerate(plan.steps)})
+    properties = item_properties(catalog, world, aliases)
+
     for i, step in enumerate(plan.steps):
-        prefix = plan.steps[:i]
-        visited = {s.target for s in prefix if s.op == "move"}
-        places = tuple(p for p in plan.places if p.id in visited)
-        current, _, _, _ = apply_plan(world, WorldPlan(prefix, places), turn_index=turn_index)
+        current, _, _, _ = apply_plan(world, plan.prefix(i), turn_index=turn_index)
         things = {t.id: t for t in current.things}
         if step.op in {"take", "put", "drop", "give", "look"} and step.target in things:
             cursor = things[step.target]
@@ -507,11 +511,9 @@ def validate_plan_properties(catalog, world, plan, *, turn_index, aliases=None):
         target_props = properties(step.destination)
         if target_props.get("locked"):
             raise ValueError("Нельзя положить вещь в запертый контейнер.")
-        prefix = plan.steps[: i + 1]
-        visited = {s.target for s in prefix if s.op == "move"}
         after, _, _, _ = apply_plan(
             world,
-            WorldPlan(prefix, tuple(p for p in plan.places if p.id in visited)),
+            plan.prefix(i + 1),
             turn_index=turn_index,
         )
         for field, maximum in (("volume_ml", "capacity_ml"), ("mass_g", "max_load_g")):

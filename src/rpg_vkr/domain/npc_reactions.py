@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from rpg_vkr.domain.interactions import WorldPlan, apply_plan
+from rpg_vkr.domain.interactions import apply_plan
 
 
 def react(catalog, record, turn_index):
@@ -13,11 +13,9 @@ def react(catalog, record, turn_index):
     for index, step in enumerate(record.plan.steps):
         if step.op not in {"take", "give"}:
             continue
-        prefix = record.plan.steps[:index]
-        visited = {s.target for s in prefix if s.op == "move"}
         state, prefix_risky, _, _ = apply_plan(
             record.before,
-            WorldPlan(prefix, tuple(p for p in record.plan.places if p.id in visited)),
+            record.plan.prefix(index),
             turn_index=turn_index,
         )
         if record.check and not record.check.succeeded and prefix_risky:

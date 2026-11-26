@@ -1,0 +1,317 @@
+"""Role-checked developer navigation and live operational views."""
+
+import json
+import os
+import sqlite3
+from contextlib import closing
+from dataclasses import asdict
+from pathlib import Path
+from uuid import uuid4
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QComboBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QStackedWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from rpg_vkr.build_info import VERSION
+from rpg_vkr.ui.v2_accounts import balance_text
+
+GROUPS = {
+    "Работа игры": (
+        "Обзор",
+        "Модель мастера",
+        "Агенты",
+        "Генерация мира",
+        "Пространственный граф",
+        "NPC",
+        "События и конфликты",
+    ),
+    "Данные и исследования": (
+        "SQL-библиотека",
+        "Память кампаний",
+        "Механики и кубики",
+        "Промпты",
+        "Эксперименты",
+        "Тестирование",
+    ),
+    "Управление": ("Аккаунты", "Игровое время", "Мониторинг", "Журналы"),
+}
+CAMPAIGN = {
+    "Генерация мира",
+    "Пространственный граф",
+    "NPC",
+    "События и конфликты",
+    "Память кампаний",
+    "Агенты",
+    "Журналы",
+}
+
+
+class V2Developer(QWidget):
+    def __init__(self, window, models):
+        super().__init__(window)
+        self.window, self.account = window, window.account_access
+        self.nav = QTreeWidget()
+        self.nav.setHeaderHidden(True)
+        self.nav.setMaximumWidth(260)
+        self.nav.setAccessibleName("Разделы Developer Center")
+        self.entries = {}
+        for group, names in GROUPS.items():
+            parent = QTreeWidgetItem(self.nav, [group])
+            parent.setFlags(parent.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+            for name in names:
+                self.entries[name] = QTreeWidgetItem(parent, [name])
+            parent.setExpanded(True)
+        self.campaigns = QComboBox()
+        self.campaigns.setAccessibleName("Кампания для диагностики")
+        self.heading = QLabel()
+        self.output = QPlainTextEdit()
+        self.output.setReadOnly(True)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.output)
+        self.pages.addWidget(models)
+        self.refresh_button = QPushButton("Обновить")
+        self.manage_button = QPushButton("Роль или доступ…")
+        self.grant_button = QPushButton("Изменить баланс…")
+        self.request_button = QPushButton("Рассмотреть запрос…")
+        self.dice_button = QPushButton("Пробный бросок…")
+        content = QVBoxLayout()
+        content.addWidget(self.heading)
+        content.addWidget(self.campaigns)
+        content.addWidget(self.pages, 1)
+        row = QHBoxLayout()
+        for button in (
+            self.refresh_button,
+            self.manage_button,
+            self.grant_button,
+            self.request_button,
+            self.dice_button,
+        ):
+            row.addWidget(button)
+        content.addLayout(row)
+        layout = QHBoxLayout(self)
+        layout.addWidget(self.nav)
+        layout.addLayout(content, 1)
+        self.nav.currentItemChanged.connect(lambda *_: self.refresh())
+        self.campaigns.activated.connect(lambda _: self.refresh())
+        self.refresh_button.clicked.connect(self.refresh)
+        self.manage_button.clicked.connect(self.manage)
+        self.grant_button.clicked.connect(self.grant)
+        self.request_button.clicked.connect(self.resolve)
+        self.dice_button.clicked.connect(self.roll)
+
+    def show_section(self, name):
+        selected = self.campaigns.currentData()
+        self.campaigns.clear()
+        self.campaigns.addItem("Текущая кампания", "")
+        if self.window._campaign_repository:
+            for identity, hero, title, _ in self.window._campaign_repository.list_campaigns():
+                self.campaigns.addItem(f"{hero} · {title}", identity)
+        self.campaigns.setCurrentIndex(max(0, self.campaigns.findData(selected)))
+        self.nav.setCurrentItem(self.entries.get(name, self.entries["Обзор"]))
+        return self.refresh()
+
+    def refresh(self):
+        overview = self.account.call("admin")
+        self.overview = overview
+        if overview is None:
+            self.output.clear()
+            self.pages.setCurrentIndex(0)
+            self.window.developer_console.access.authorized = False
+            return False
+        item = self.nav.currentItem()
+        name = item.text(0) if item else "Обзор"
+        self.heading.setText(name)
+        self.campaigns.setVisible(name in CAMPAIGN)
+        self.manage_button.setVisible(name == "Аккаунты")
+        self.grant_button.setVisible(name == "Игровое время")
+        self.request_button.setVisible(name == "Игровое время")
+        self.dice_button.setVisible(name == "Механики и кубики")
+        self.pages.setCurrentIndex(1 if name == "Модель мастера" else 0)
+        if name == "Модель мастера":
+            return True
+        try:
+            value = self.details(name, overview)
+        except (ValueError, OSError, sqlite3.Error):
+            value = "Данные раздела недоступны."
+        self.output.setPlainText(
+            value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+        )
+        return True
+
+    def details(self, name, overview):
+        w = self.window
+        repo = w._campaign_repository
+        if name == "Аккаунты":
+            return overview["accounts"]
+        if name == "Игровое время":
+            return {
+                "Балансы": {
+                    item["name"]: balance_text(item["balance"] if item["role"] == "USER" else None)
+                    for item in overview["accounts"]
+                },
+                "Ожидающие запросы": overview["requests"],
+            }
+        if name == "Обзор":
+            return {
+                "Версия": VERSION,
+                "SQLite": sqlite3.sqlite_version,
+                "Загруженные модели": w.ollama.lmstudio_contexts,
+                "Кампании аккаунта": len(repo.list_campaigns()) if repo else "Недоступно",
+                "Аккаунты": len(overview["accounts"]),
+            }
+        if name == "Мониторинг":
+            return {
+                "Модель занята": w.ollama.busy,
+                "Контексты": w.ollama.lmstudio_contexts,
+                "Последние вызовы": w.ollama.events[-20:],
+                "Телеметрия оборудования": "Недоступна в клиенте",
+            }
+        if name == "Промпты":
+            from rpg_vkr.narrative.instructions import load_instructions
+
+            return load_instructions()
+        if name == "SQL-библиотека":
+            configured = os.environ.get("RPG_VKR_WORLD_LIBRARY")
+            if not configured:
+                return "Путь к библиотеке ENGINE9 не задан."
+            uri = Path(configured).resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                return {
+                    "Шаблоны": db.execute("SELECT count(*) FROM wl_templates").fetchone()[0],
+                    "Версии": db.execute("SELECT count(*) FROM wl_versions").fetchone()[0],
+                    "Проверка SQLite": db.execute("PRAGMA quick_check").fetchone()[0],
+                }
+        if name == "Механики и кубики":
+            return {
+                "Схема текущих правил": w._session.schema_version,
+                "Кубики": ["d4", "d6", "d8", "d10", "d12", "d20", "d100"],
+            }
+        if name in {"Тестирование", "Эксперименты"}:
+            return (
+                "Результаты текущего локального прогона описаны в docs/V2_LOCAL_MASTER.md.\n"
+                "Изолированные эксперименты запускаются отдельно из каталога training."
+            )
+        identity = self.campaigns.currentData()
+        session = repo.load(identity) if identity and repo else w._session
+        scene = session.interaction_state()
+        if name == "Генерация мира":
+            seed = session.chronicle.seed if session.chronicle else None
+            return {
+                "Мир создан": bool(seed),
+                "Источник": seed.source if seed else None,
+                "Пожелания": session.campaign.world_brief,
+                "Подтверждённые места": len(scene.places) if seed else 0,
+            }
+        if name == "Пространственный граф":
+            geography = repo.geography(repo.identity(session)) if repo else None
+            if geography is not None:
+                return geography
+            return {
+                "Положение": scene.current,
+                "Территории": [asdict(p) for p in scene.places],
+                "Посещения": sorted(session.visited_places),
+                "Маршруты": scene.to_dict().get("spatial", {}).get("routes", []),
+            }
+        if name == "NPC":
+            return [asdict(a) for a in scene.actor_refs]
+        if name == "Память кампаний":
+            return {
+                "Записанные факты": [asdict(n) for n in session.chronicle.memories]
+                if session.chronicle
+                else [],
+                "Контекст отправленных запросов": repo.model_context_traces(session)
+                if repo
+                else [],
+            }
+        if name == "События и конфликты":
+            return {"Бой": session.combat.to_dict(), "Ходы": len(session.turns)}
+        return {
+            "Кампания": session.campaign.world_id,
+            "Полученные ответы": repo.model_stats(session) if repo else [],
+            "Последние действия": [t.action for t in session.turns[-20:]],
+        }
+
+    def choose_user(self):
+        users = [item["name"] for item in self.overview["accounts"] if item["role"] != "ADMIN"]
+        if not users:
+            return None
+        name, ok = QInputDialog.getItem(self, "Аккаунт", "Пользователь", users, editable=False)
+        return name if ok else None
+
+    def manage(self):
+        if not self.refresh():
+            return
+        name = self.choose_user()
+        if name is None:
+            return
+        options = ("USER", "TESTER", "Блокировать", "Разблокировать")
+        action, ok = QInputDialog.getItem(self, "Доступ", name, options, editable=False)
+        if ok:
+            current = next(row for row in self.overview["accounts"] if row["name"] == name)
+            role = action if action in options[:2] else current["role"]
+            blocked = action == "Блокировать" or (
+                action in options[:2] and bool(current["blocked"])
+            )
+            self.account.call("manage", name=name, role=role, blocked=blocked)
+            self.refresh()
+
+    def grant(self):
+        if not self.refresh():
+            return
+        name = self.choose_user()
+        if name is None:
+            return
+        amount, ok = QInputDialog.getInt(self, "Игровое время", "Минуты", 60, -525600, 525600)
+        if ok and amount:
+            reason, ok = QInputDialog.getText(self, "Игровое время", "Причина изменения")
+            if ok:
+                self.account.call(
+                    "grant", name=name, seconds=amount * 60, operation=uuid4().hex, reason=reason
+                )
+                self.refresh()
+
+    def resolve(self):
+        if not self.refresh():
+            return
+        requests = {f"{r['account']} · {r['hours']} ч": r["id"] for r in self.overview["requests"]}
+        if not requests:
+            return
+        row, ok = QInputDialog.getItem(
+            self, "Запросы времени", "Запрос", list(requests), editable=False
+        )
+        if not ok:
+            return
+        decision, ok = QInputDialog.getItem(
+            self, "Запросы времени", row, ["Одобрить", "Отклонить"], editable=False
+        )
+        if ok:
+            self.account.call(
+                "resolve-request",
+                operation=requests[row],
+                decision="approved" if decision == "Одобрить" else "rejected",
+            )
+            self.refresh()
+
+    def roll(self):
+        from rpg_vkr.domain.dice import DiceRoller
+
+        if not self.refresh():
+            return
+        expression, ok = QInputDialog.getText(self, "Пробный бросок", "Выражение", text="2d6+3")
+        if ok:
+            try:
+                result = asdict(DiceRoller().roll(expression))
+                self.output.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+            except ValueError as error:
+                self.output.setPlainText(str(error))

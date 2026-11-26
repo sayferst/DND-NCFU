@@ -404,10 +404,14 @@ class Session:
 
     @property
     def visited_places(self):
+        from rpg_vkr.domain.spatial import committed_travels
+
         result = {self.chronicle.seed.scene.current} if self.generated_world else {"gate"}
         for turn in self.turns:
             if turn.interaction:
                 result.update((turn.interaction.before.current, turn.interaction.after.current))
+            for move in committed_travels(turn):
+                result.update((move.origin, move.destination))
         result.add(self.current_place_id)
         return result
 

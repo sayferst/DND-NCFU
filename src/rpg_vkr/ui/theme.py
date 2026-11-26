@@ -137,6 +137,7 @@ def sync_chrome(window, index):
 
     playing = window.tabs.tabText(index) in GAME and bool(window._session.generated_world)
     if hasattr(window, "api_settings_button"):
+        account = getattr(window, "account_access", None)
         console = getattr(window, "developer_console", None)
         account_profile = getattr(getattr(window, "release_profile", None), "account_login", False)
         window.api_settings_button.setVisible(
@@ -147,6 +148,8 @@ def sync_chrome(window, index):
             window.notifications.menu.developer_button.setVisible(
                 not account_profile or getattr(window, "_account_name", "") == "admin"
             )
+        if account is not None:
+            window.notifications.menu.developer_button.setVisible(account.is_admin)
     adventure = window.tabs.tabText(index) == "Приключение"
     docked = playing and adventure and window.ai_provider.currentData() == "lmstudio"
     if docked and not hasattr(window, "campaign_docks"):

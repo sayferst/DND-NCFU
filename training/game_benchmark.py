@@ -142,7 +142,7 @@ def execute_case(case):
     return s, text
 
 
-def narrate(session, text, model, *, client_factory=None):
+def narrate(session, text, model, *, client_factory=None, lmstudio=None, loaded_context=None):
     from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
 
     from rpg_vkr.narrative.context import build_frame
@@ -153,6 +153,9 @@ def narrate(session, text, model, *, client_factory=None):
     client = (client_factory or OllamaClient)(timeout_ms=600000)
     client.story_timeout_ms = 600000
     client.models = (model,)
+    if lmstudio:
+        client.use_lmstudio(lmstudio)
+        client.lmstudio_contexts = {model: loaded_context}
     client.begin_turn()
     loop = QEventLoop()
     result = {}
@@ -182,7 +185,7 @@ def narrate(session, text, model, *, client_factory=None):
 
     from training.setup_faun import WindowsHost
 
-    memory = WindowsHost().memory_usage if os.name == "nt" else lambda: None
+    memory = WindowsHost().memory_usage if os.name == "nt" and not lmstudio else lambda: None
     memory_before = memory()
     started = time.perf_counter()
     client.narrate(
@@ -211,7 +214,9 @@ def narrate(session, text, model, *, client_factory=None):
     return result
 
 
-def run(*, model=FAUN_MODEL, live=False, limit=3, narrator=narrate, requester=request):
+def run(
+    *, model=FAUN_MODEL, live=False, limit=3, narrator=narrate, requester=request, lmstudio=None
+):
     result = {
         "schema": "faun-game-benchmark-v1",
         "source": "SYNTHETIC_ENGINE_SCENARIOS_NOT_SFT",
@@ -221,7 +226,21 @@ def run(*, model=FAUN_MODEL, live=False, limit=3, narrator=narrate, requester=re
         "human_quality_review": "NOT_PERFORMED",
         "training_steps": 0,
     }
-    if live:
+    narrator_options = {}
+    if live and lmstudio:
+        from rpg_vkr.model_runtime import LMStudioClient, ModelConfig
+
+        result["provider"] = "lmstudio"
+        config = ModelConfig(model=model, endpoint=lmstudio)
+        try:
+            context = LMStudioClient(config).loaded_models().get(model)
+        except (OSError, ValueError):
+            return result | {"status": "BLOCKED_PROVIDER"}
+        if context is None:
+            return result | {"status": "BLOCKED_MODEL"}
+        result["loaded_context"] = context
+        narrator_options = {"lmstudio": lmstudio, "loaded_context": context}
+    elif live:
         try:
             tags = requester("/api/tags")
         except (OSError, ValueError):
@@ -241,7 +260,11 @@ def run(*, model=FAUN_MODEL, live=False, limit=3, narrator=narrate, requester=re
     for case in CASES[:limit]:
         s, text = execute_case(case)
         before = deepcopy(s.gameplay), s.dice.checkpoint(), asdict(s.world)
-        reply = narrator(s, text, model) if live else {"status": "NOT_RUN_CONTRACT_ONLY"}
+        reply = (
+            narrator(s, text, model, **narrator_options)
+            if live
+            else {"status": "NOT_RUN_CONTRACT_ONLY"}
+        )
         assert before == (s.gameplay, s.dice.checkpoint(), asdict(s.world))
         result["cases"].append(
             {
@@ -273,9 +296,13 @@ def main():
     p.add_argument("--all", action="store_true")
     p.add_argument("--limit", type=int, default=3)
     p.add_argument("--model", default=FAUN_MODEL)
+    p.add_argument("--lmstudio", metavar="LOOPBACK_URL")
     a = p.parse_args()
     result = run(
-        model=a.model, live=a.live, limit=len(CASES) if a.all else max(1, min(a.limit, len(CASES)))
+        model=a.model,
+        live=a.live,
+        limit=len(CASES) if a.all else max(1, min(a.limit, len(CASES))),
+        lmstudio=a.lmstudio,
     )
     with a.output.open("x", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)

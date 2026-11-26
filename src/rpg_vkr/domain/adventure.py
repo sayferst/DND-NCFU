@@ -10,6 +10,7 @@ from rpg_vkr.domain.campaign import plain
 from rpg_vkr.domain.catalog import Catalog, Definition, Entity, seed_catalog
 from rpg_vkr.domain.interactions import ActorRef, InteractiveWorld, Place, Thing, identifier
 from rpg_vkr.domain.resources import NAMES, POOL_IDS
+from rpg_vkr.domain.spatial import Route, SpatialMap
 
 
 def input_signature(campaign, class_id):
@@ -80,9 +81,9 @@ class WorldSeed:
         )
 
 
-def build_world(value, session, source):
+def build_world(value, session, source, *, spatial=False):
     """Interpret declarative generation only; no code, SQL or model numeric decisions."""
-    if not isinstance(value, dict) or set(value) != {
+    required = {
         "title",
         "opening",
         "private_plot",
@@ -91,7 +92,8 @@ def build_world(value, session, source):
         "places",
         "definitions",
         "entities",
-    }:
+    }
+    if not isinstance(value, dict) or set(value) not in (required, required | {"routes"}):
         raise ValueError("Неверные поля генерации мира.")
     if (
         not 1 <= len(value["places"]) <= 12
@@ -144,7 +146,23 @@ def build_world(value, session, source):
                     id, NAMES[field], "hero", "hero", getattr(session.world, field), resource=field
                 )
             )
-    scene = InteractiveWorld(value["start"], places, tuple(things), "interactive-world-4", actors)
+    graph = None
+    if "routes" in value:
+        raw = value["routes"]
+        if not isinstance(raw, list) or len(raw) > 30:
+            raise ValueError("Список маршрутов первого района превышает предел.")
+        routes = tuple(Route(**route) for route in raw)
+        if any(route.replaces for route in routes):
+            raise ValueError("В новом мире нет ранее заменённых маршрутов.")
+        graph = SpatialMap(routes)
+    scene = InteractiveWorld(
+        value["start"], places, tuple(things), "interactive-world-4", actors, graph
+    )
+    if spatial and graph is None:
+        graph = SpatialMap(
+            tuple(Route(f"origin_{i}", p.parent, p.id) for i, p in enumerate(places) if p.parent)
+        )
+        scene = replace(scene, spatial=graph)
     return WorldSeed(
         value["title"],
         value["opening"],

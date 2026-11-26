@@ -116,6 +116,25 @@ class DeveloperConsole(QWidget):
         self._safe_report = {}
 
     def enter(self, name="Разработчик"):
+        account = getattr(self.window, "account_access", None)
+        if account is not None:
+            if not account.is_admin:
+                self.window.statusBar().showMessage("Раздел доступен администратору.")
+                return False
+            if not hasattr(self, "v2"):
+                from rpg_vkr.ui.v2_developer import V2Developer
+
+                layout = self.layout()
+                for index in range(layout.count()):
+                    layout.itemAt(index).widget().hide()
+                self.v2 = V2Developer(self.window, self.originals["Мастер"])
+                layout.addWidget(self.v2, 1)
+            if not self.v2.show_section("Модель мастера" if name == "Мастер" else name):
+                return False
+            self.access.authorized = True
+            self.window.tabs.setTabVisible(self.window.tabs.indexOf(self), True)
+            self.window.tabs.setCurrentWidget(self)
+            return True
         if (
             getattr(getattr(self.window, "release_profile", None), "account_login", False)
             and getattr(self.window, "_account_name", "") != "admin"

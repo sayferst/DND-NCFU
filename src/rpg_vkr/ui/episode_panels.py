@@ -289,8 +289,11 @@ class EpisodePanels:
         install_narrator_panels(self)
         inventory_layout = self.inventory_label.parentWidget().layout()
         self.inventory_table = readonly_table(["Предмет", "Количество", "Назначение"])
+        self.inventory_mass = QLabel()
+        self.inventory_mass.hide()
         self.inventory_table.setAccessibleName("Предметы героя")
         inventory_layout.insertWidget(1, self.inventory_table, 1)
+        inventory_layout.insertWidget(2, self.inventory_mass)
         self.study_button = QPushButton("Изучить дорожный учебник")
         self.study_button.setProperty("game_action", True)
         self.study_button.setVisible(self._legacy_controls)
@@ -396,6 +399,9 @@ class EpisodePanels:
         self._refresh_episode_panels()
 
     def open_section(self, name: str) -> None:
+        account = getattr(self, "account_access", None)
+        if account is not None and name == "Главное меню":
+            account.leave()
         if not self._legacy_controls and name in {"Хроники мира", "Каталог мира"}:
             name = "Энциклопедия мира"
         if not self._legacy_controls:
@@ -477,15 +483,20 @@ class EpisodePanels:
             sync_chrome(self, index)
 
     def resume_session(self) -> None:
+        account = getattr(self, "account_access", None)
         if (
             not self._legacy_controls
             and self._session.progress.enabled
             and not self._session.generated_world
         ):
+            if account is not None and not account.can_draft():
+                return
             self.show_world_creation()
             return
         if not self._legacy_controls and not self._session.generated_world:
             self.open_section("Главное меню")
+            return
+        if account is not None and not account.start(self._session):
             return
         self.show_game_body()
         self._entering_adventure = True
@@ -702,6 +713,20 @@ class EpisodePanels:
             (name, str(quantity), purpose)
             for name, quantity, purpose in self._session.extra_inventory_rows
         )
+        from rpg_vkr.ui.navigation_policy import chat_only
+
+        if chat_only(self) and self._session.generated_world:
+            from rpg_vkr.ui.inventory_readout import readout
+
+            items, summary = readout(self._session)
+            headers = ["Предмет", "Количество", "Контейнер", "Масса"]
+            self.inventory_mass.setText(summary)
+            self.inventory_mass.show()
+        else:
+            headers = ["Предмет", "Количество", "Назначение"]
+            self.inventory_mass.hide()
+        self.inventory_table.setColumnCount(len(headers))
+        self.inventory_table.setHorizontalHeaderLabels(headers)
         self.inventory_table.setRowCount(len(items))
         for row, values in enumerate(items):
             for column, value in enumerate(values):

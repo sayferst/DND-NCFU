@@ -1,0 +1,283 @@
+"""V2 roles, permissions, billing and the desktop entry points."""
+
+import http.client
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from test_adventure import hero, started
+
+from rpg_vkr.account_client import AccountClient, AccountError
+from rpg_vkr.storage.slots import SaveSlots
+from rpg_vkr.ui.main_window import MainWindow
+from rpg_vkr.ui.v2_accounts import CampaignAccess
+from rpg_vkr.ui.workspace_tools import HistoryTextEdit
+from server.campaign_accounts import HOUR_MS, LEASE_MS, CampaignAccounts
+from server.gateway import Denied
+from server.v2_accounts import AccountServer
+
+PASSWORD = "test-credential-2026"
+
+
+class Clock:
+    value = 1_000
+
+    def __call__(self):
+        return self.value
+
+
+@pytest.fixture
+def service(tmp_path):
+    clock = Clock()
+    accounts = CampaignAccounts(tmp_path / "v2.sqlite3", clock=clock)
+    accounts.provision_admin("owner", PASSWORD)
+    accounts.register("Player", PASSWORD, PASSWORD)
+    admin = accounts.login("owner", PASSWORD)["token"]
+    player = accounts.login(" PLAYER ", PASSWORD)["token"]
+    return accounts, clock, admin, player
+
+
+def test_lease_is_authoritative_and_caps_crash_billing(service):
+    accounts, clock, admin, player = service
+    assert accounts.profile(player)["remaining_ms"] == 0
+    with pytest.raises(Denied, match="time_exhausted"):
+        accounts.start(player, "campaign-001", "lease-00001")
+    with pytest.raises(Denied, match="admin_required"):
+        accounts.grant(player, "player", 100, "grant-00001", "testing")
+    accounts.grant(admin, "player", 100, "grant-00001", "testing")
+    accounts.grant(admin, "player", 100, "grant-00001", "testing")
+    clock.value += 1000  # Menu/draft time is free.
+    assert accounts.profile(player)["remaining_ms"] == 100_000
+    first = accounts.start(player, "campaign-001", "lease-00001")
+    assert accounts.start(player, "campaign-001", "lease-00001") == first
+    other = accounts.login("player", PASSWORD)["token"]
+    with pytest.raises(Denied, match="campaign_already_open"):
+        accounts.start(other, "campaign-001", "lease-00002")
+    with pytest.raises(Denied, match="campaign_access_denied"):
+        accounts.heartbeat(other, "lease-00001")
+    clock.value += 10
+    accounts.heartbeat(player, "lease-00001")
+    clock.value += 600
+    data = accounts.profile(player, history=True)
+    assert data["active"] is None
+    assert data["remaining_ms"] == 100_000 - 10_000 - LEASE_MS
+    assert sum(row["amount"] for row in data["ledger"]) == data["remaining_ms"]
+    assert accounts.heartbeat(player, "lease-00001", closing_play=True)["active"] is None
+
+
+def test_requests_roles_password_and_exhaustion(service):
+    accounts, clock, admin, player = service
+    assert accounts.request_time(player, 5, "request-001")["status"] == "pending"
+    with pytest.raises(Denied, match="admin_required"):
+        accounts.resolve_request(player, "request-001", "approved")
+    for _ in range(2):
+        assert accounts.resolve_request(admin, "request-001", "approved")["status"] == "approved"
+    assert accounts.profile(player)["remaining_ms"] == 5 * HOUR_MS
+    accounts.grant(admin, "player", -(5 * 3600 - 12), "grant-00002", "testing")
+    accounts.start(player, "campaign-001", "lease-00001")
+    clock.value += 3
+    accounts.confirmed_wait("lease-00001", True)
+    clock.value += 7
+    accounts.confirmed_wait("lease-00001", False)
+    clock.value += 15
+    profile = accounts.heartbeat(player, "lease-00001")
+    assert profile["remaining_ms"] == 0 and profile["active"] is None
+    accounts.manage(admin, "player", "TESTER", False)
+    with pytest.raises(Denied, match="session_invalid"):
+        accounts.profile(player)
+    token = accounts.login("player", PASSWORD)["token"]
+    assert accounts.profile(token)["remaining_ms"] is None
+    accounts.change_password(token, PASSWORD, "new-password", "new-password")
+    with pytest.raises(Denied, match="session_invalid"):
+        accounts.profile(token)
+    assert accounts.login("player", "new-password")["role"] == "TESTER"
+    assert PASSWORD.encode() not in accounts.path.read_bytes()
+
+
+@contextmanager
+def running(accounts):
+    with AccountServer(accounts, 0) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield AccountClient(server.server_port)
+        finally:
+            server.shutdown()
+            thread.join(5)
+
+
+def test_direct_api_and_desktop_gate(service, qt_app, tmp_path, monkeypatch):
+    accounts, clock, admin, player = service
+    with running(accounts) as client:
+        with pytest.raises(AccountError, match="session_invalid"):
+            client.call("admin")
+        client.token = player
+        with pytest.raises(AccountError, match="admin_required"):
+            client.call("admin")
+        with pytest.raises(AccountError, match="route_not_found"):
+            client.call("pause")
+        w = MainWindow(session=hero(), saves=SaveSlots(tmp_path / "saves"))
+        w.account_access = access = CampaignAccess(
+            w, client, tmp_path / "login.dpapi", client.call("profile")
+        )
+        from rpg_vkr.ui.creation_dialog import CreationDialog
+
+        monkeypatch.setattr(
+            CreationDialog, "exec", lambda *_: pytest.fail("zero time opened draft")
+        )
+        try:
+            access.install()
+            assert not w.developer_console.enter()
+            w.new_character()
+            assert not access.lease and not accounts.profile(player)["active"]
+            accounts.grant(admin, "player", 12, "grant-00003", "testing")
+            w._session = started()
+            w._refresh_character()
+            w.resume_session()
+            assert access.lease and accounts.profile(player)["active"]
+            clock.value += 3
+            w.open_section("Главное меню")
+            assert not access.lease
+            assert accounts.profile(player)["remaining_ms"] == 9000
+            w.resume_session()
+            clock.value += 9
+            access.tick()
+            assert not access.lease and accounts.profile(player)["remaining_ms"] == 0
+            assert w.tabs.tabText(w.tabs.currentIndex()) == "Главное меню"
+        finally:
+            w._dirty = False
+            w.close()
+            qt_app.processEvents()
+
+
+def test_all_developer_sections_open_for_server_admin(service, qt_app, tmp_path):
+    accounts, _, admin, _ = service
+    with running(accounts) as client:
+        client.token = admin
+        window = MainWindow(session=started(), saves=SaveSlots(tmp_path / "saves"))
+        window.account_access = CampaignAccess(
+            window, client, tmp_path / "login.dpapi", client.call("profile")
+        )
+        try:
+            window.account_access.install()
+            assert window.developer_console.enter()
+            center = window.developer_console.v2
+            assert len(center.entries) == 17
+            for section in center.entries:
+                assert center.show_section(section)
+                assert center.heading.text() == section
+            window.account_access.clear_login()
+            assert not window.developer_console.enter()
+        finally:
+            window._dirty = False
+            window.close()
+            qt_app.processEvents()
+
+
+def test_server_serializes_two_campaign_requests_and_pauses_confirmed_wait(service):
+    accounts, clock, admin, player = service
+    accounts.register("second", PASSWORD, PASSWORD)
+    second = accounts.login("second", PASSWORD)["token"]
+    accounts.grant(admin, "player", 100, "grant-00004", "testing")
+    accounts.grant(admin, "second", 100, "grant-00005", "testing")
+    accounts.start(player, "world-one", "lease-one")
+    accounts.start(second, "world-two", "lease-two")
+    first_started, release = threading.Event(), threading.Event()
+    requests = []
+
+    class Model(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append(json.loads(body)["model"])
+            if len(requests) == 1:
+                first_started.set()
+                release.wait(5)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"choices":[]}')
+
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), Model) as upstream,
+        AccountServer(accounts, 0, upstream.server_port) as gateway,
+        ThreadPoolExecutor(2) as pool,
+    ):
+        threads = [
+            threading.Thread(target=server.serve_forever, daemon=True)
+            for server in (upstream, gateway)
+        ]
+        for thread in threads:
+            thread.start()
+
+        def send(token, lease, model):
+            conn = http.client.HTTPConnection("127.0.0.1", gateway.server_port, timeout=8)
+            try:
+                conn.request(
+                    "POST",
+                    "/api/v2/accounts/model-chat",
+                    json.dumps({"model": model, "messages": [], "stream": False}),
+                    {
+                        "Content-Type": "application/json",
+                        "Authorization": "Bearer " + token,
+                        "X-DND-Lease": lease,
+                    },
+                )
+                reply = conn.getresponse()
+                reply.read()
+                return reply.status
+            finally:
+                conn.close()
+
+        try:
+            first = pool.submit(send, player, "lease-one", "first")
+            assert first_started.wait(5)
+            second_result = pool.submit(send, second, "lease-two", "second")
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                with accounts.transaction() as db:
+                    waiting = db.execute(
+                        "SELECT waiting FROM play WHERE id='lease-two'"
+                    ).fetchone()[0]
+                if waiting:
+                    break
+                time.sleep(0.01)
+            assert waiting and requests == ["first"]
+            assert send(second, "lease-one", "forbidden") == 403
+            clock.value += 10
+            assert accounts.profile(player)["remaining_ms"] == 90_000
+            assert accounts.profile(second)["remaining_ms"] == 100_000
+            release.set()
+            assert first.result(timeout=5) == second_result.result(timeout=5) == 200
+            assert requests == ["first", "second"]
+        finally:
+            release.set()
+            for server in (gateway, upstream):
+                server.shutdown()
+            for thread in threads:
+                thread.join(1)
+
+
+def test_v2_chat_keeps_line_breaks_and_submits_once(qt_app):
+    box = HistoryTextEdit()
+    seen = []
+    box.returnPressed.connect(lambda: seen.append(box.text()))
+    box.setText("Иду к мосту.")
+    QTest.keyClick(box, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    box.insertPlainText("Останавливаюсь у входа.")
+    assert seen == []
+    QTest.keyClick(box, Qt.Key.Key_Return)
+    assert seen == ["Иду к мосту.\nОстанавливаюсь у входа."]
+    box.remember(box.text())
+    box.setText("Черновик")
+    QTest.keyClick(box, Qt.Key.Key_Up, Qt.KeyboardModifier.ControlModifier)
+    assert box.text() == seen[0]
+    QTest.keyClick(box, Qt.Key.Key_Down, Qt.KeyboardModifier.ControlModifier)
+    assert box.text() == "Черновик"

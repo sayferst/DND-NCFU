@@ -1,6 +1,7 @@
 """Optional asynchronous loopback-only prose. Never downloads or executes a model."""
 
 import json
+import os
 import re
 import time
 import uuid
@@ -12,11 +13,14 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRepl
 from rpg_vkr.domain.campaign import PROFILE_FIELDS, NPCProfile
 from rpg_vkr.model_runtime.lmstudio import (
     DEFAULT_ENDPOINT,
+    PROFILE_LIMITS,
     ModelConfig,
+    RuntimeFailure,
     build_payload,
     loaded_models,
     parse_completion,
 )
+from rpg_vkr.model_runtime.tools import tool_messages
 from rpg_vkr.narrative.intent import intent_schema, parse_interpretation
 from rpg_vkr.narrative.limits import (
     MAX_RESPONSE_BYTES,
@@ -219,6 +223,8 @@ class OllamaClient(QObject):
         self.cloud = None
         self.lmstudio_endpoint = ""
         self.lmstudio_contexts = {}
+        self._lm_exchange = None
+        self.lmstudio_relay = None
         from rpg_vkr.narrative.routerai import RouterAIClient
 
         self._routerai_guard = RouterAIClient(self)
@@ -285,6 +291,7 @@ class OllamaClient(QObject):
             self._trained_child = None
             child.cancel()
         was_busy = self.busy
+        self._lm_exchange = None
         self._pending_routerai = None
         self._gateway_job = None
         self._poll_timer.stop()
@@ -391,6 +398,14 @@ class OllamaClient(QObject):
             from rpg_vkr.narrative.gameplay_prompt import FACTION_GUIDE
 
             prompt += FACTION_GUIDE
+        if self.lmstudio_endpoint:
+            prompt += (
+                "\nОтдельно от вложенности мест можешь задать в JSON поле routes. "
+                "Каждый маршрут содержит id, origin, destination, distance_m "
+                "(целые метры или null, если расстояние неизвестно), bidirectional (true/false). "
+                "Ссылайся только на места из places. Укажи проходимые пути от старта "
+                "к ближайшим локациям. Не повторяй направления."
+            )
         self._start(
             "/api/chat",
             "world_seed",
@@ -556,6 +571,21 @@ class OllamaClient(QObject):
             from rpg_vkr.world_library.requests import GUIDE as LIBRARY_GUIDE
 
             prompt += "\n" + LIBRARY_GUIDE
+        if self.lmstudio_endpoint and state.get("routes_here"):
+            prompt += (
+                "\nroutes_here — подтверждённые маршруты. Для обнаруженной точки ровно "
+                "на существующем пути можно добавить split_route с полями route_id, place, "
+                "distance_m (от origin в метрах), first_id, second_id. Новая точка указывается "
+                "в places и должна быть целью шага move в этом же плане. "
+                "Обычное ответвление добавляй как новую локацию без split_route."
+            )
+        if self.lmstudio_endpoint and "survey_here" in state:
+            prompt += (
+                "\nПри прямой просьбе героя обследовать территорию используй шаг survey "
+                "с target, равным текущему месту. Просто посмотреть — look. "
+                "survey_here хранит подтверждённое обследование: древнее место нельзя "
+                "добавить в обследованную территорию задним числом."
+            )
         if state.get("catalog_actions"):
             from rpg_vkr.narrative.catalog_protocol import GUIDE as CATALOG_GUIDE
 
@@ -1036,13 +1066,30 @@ class OllamaClient(QObject):
                 config = ModelConfig(
                     model=selected, endpoint=self.lmstudio_endpoint, context_target=context
                 )
+                configured = os.environ.get("RPG_VKR_WORLD_LIBRARY")
+                tools = None
+                if kind == "world_plan" and configured:
+                    from rpg_vkr.world_library.model_tools import catalog_tools
+
+                    tools = catalog_tools(configured)
+                profile = (
+                    "world"
+                    if kind == "world_seed"
+                    else "narration"
+                    if kind in {"story_result", "director", "narration"}
+                    else "intent"
+                )
                 payload = build_payload(
                     config,
                     payload["messages"],
-                    max_tokens=min(options.get("num_predict", 650), context - 2049),
+                    max_tokens=min(PROFILE_LIMITS[profile], context - config.reserve),
                     temperature=options.get("temperature", 0.6),
+                    tools=[tool.schema(name) for name, tool in tools.items()] if tools else None,
                 )
                 url = self.lmstudio_endpoint + "/chat/completions"
+                if tools:
+                    payload["messages"] = list(payload["messages"])
+                    self._lm_exchange = (payload, tools, set())
         if payload is not None:
             self.request_count += 1
             self._observing_request = {
@@ -1051,7 +1098,35 @@ class OllamaClient(QObject):
                 "started": time.monotonic(),
                 "model": self._model,
             }
+            if self.lmstudio_endpoint:
+                messages = payload["messages"]
+                trace = {
+                    "loaded_context": self.lmstudio_contexts[payload["model"]],
+                    "requested_output_tokens": payload["max_tokens"],
+                    "initial_message_bytes": len(json.dumps(messages, ensure_ascii=False).encode()),
+                }
+                if kind == "world_plan":
+                    state = self._planning["state"]
+                    trace["layers"] = {
+                        layer: len(json.dumps(data, ensure_ascii=False).encode())
+                        for layer, data in state.items()
+                    }
+                    trace["place"] = state.get("current", "")
+                    trace["visible_actors"] = state.get("actors_here", [])
+                self._observing_request["context_trace"] = trace
+        self._send_http(url, kind, payload)
+
+    def _send_http(self, url, kind, payload, *, remaining_ms=None):
+        self._buffer = bytearray()
+        relay = self.lmstudio_relay
+        credentials = relay() if relay and self.lmstudio_endpoint and payload is not None else None
+        if credentials:
+            port, token, lease = credentials
+            url = f"http://127.0.0.1:{port}/api/v2/accounts/model-chat"
         request = QNetworkRequest(QUrl(url))
+        if credentials:
+            request.setRawHeader(b"Authorization", b"Bearer " + token.encode())
+            request.setRawHeader(b"X-DND-Lease", lease.encode())
         if self.cloud:
             request.setRawHeader(
                 QByteArray(b"Authorization"), QByteArray(("Bearer " + self.cloud.key).encode())
@@ -1089,7 +1164,7 @@ class OllamaClient(QObject):
             if kind in {"director", "story_result"}
             else self.timeout_ms
         )
-        self.timer.start(limit)
+        self.timer.start(limit if remaining_ms is None else remaining_ms)
         self.busy_changed.emit(True)
 
     def _poll_job(self):
@@ -1181,11 +1256,13 @@ class OllamaClient(QObject):
         self.timer.stop()
         self.busy_changed.emit(False)
         if self._reason:
+            self._lm_exchange = None
             self.last_failure = {"code": "network", "stage": kind, "reason": self._reason}
             self._report(kind, model, raw, None, self._reason)
             self.failed.emit(self._reason)
             return
         if error != QNetworkReply.NetworkError.NoError or status != 200:
+            self._lm_exchange = None
             from rpg_vkr.narrative.failures import classify
 
             self.last_failure = classify("HTTP " + str(status), stage=kind, status=status or 0)
@@ -1238,15 +1315,37 @@ class OllamaClient(QObject):
             data = json.loads(raw)
             if self.lmstudio_endpoint and kind != "models":
                 completion = parse_completion(data)
-                if completion.model != model or completion.tool_calls:
-                    raise ValueError("LM Studio вернула другую модель или неожиданный инструмент.")
+                if completion.model != model:
+                    raise ValueError("LM Studio вернула другую модель.")
+                exchange = self._lm_exchange
+                if completion.tool_calls:
+                    if not exchange or self.request_count >= self.request_limit:
+                        raise RuntimeFailure("tool_limit")
+                    payload, tools, seen = exchange
+                    payload["messages"].extend(tool_messages(completion, tools, seen, 6))
+                    started = self._observing_request["started"]
+                    remaining = self.timeout_ms - int((time.monotonic() - started) * 1000)
+                    if remaining <= 0:
+                        raise RuntimeFailure("tool_deadline")
+                    self.request_count += 1
+                    self._send_http(
+                        self.lmstudio_endpoint + "/chat/completions",
+                        kind,
+                        payload,
+                        remaining_ms=remaining,
+                    )
+                    return
+                self._lm_exchange = None
                 usage = completion.usage or {}
                 data = {
                     "message": {"role": "assistant", "content": completion.content},
                     "done": True,
                     "prompt_eval_count": usage.get("prompt_tokens"),
                     "eval_count": usage.get("completion_tokens"),
+                    "usage": usage,
                 }
+                if exchange:
+                    data["tool_calls_completed"] = len(exchange[2])
                 self.response_model = completion.model
             elif self.cloud:
                 from rpg_vkr.narrative.cloud import normalize_completion
@@ -1314,6 +1413,7 @@ class OllamaClient(QObject):
                         "assessment",
                         "gameplay",
                         "library_requests",
+                        "split_route",
                     }
                     or not isinstance(value["check"], str)
                     or value["check"] not in {"none", *CHALLENGES}
@@ -1321,7 +1421,11 @@ class OllamaClient(QObject):
                     and value["check"] != "none"
                 ):
                     raise ValueError("Неверный план: действия и проверку нельзя смешивать.")
-                plan = WorldPlan.from_dict({"steps": value["steps"], "places": value["places"]})
+                if "split_route" in value and not self.lmstudio_endpoint:
+                    raise ValueError("Изменение маршрута доступно пространственному миру.")
+                plan = WorldPlan.from_dict(
+                    {k: value[k] for k in ("steps", "places", "split_route") if k in value}
+                )
                 additions = value.get("catalog", {"definitions": [], "entities": [], "reason": ""})
                 if not isinstance(additions, dict) or set(additions) != {
                     "definitions",
@@ -1562,9 +1666,12 @@ class OllamaClient(QObject):
             self._report(kind, model, raw, data, str(error))
             self.failed.emit(f"{stage}: {error}")
         except (ValueError, TypeError, KeyError, RecursionError) as error:
+            self._lm_exchange = None
             from rpg_vkr.narrative.failures import classify
 
             self.last_failure = classify(error, stage=kind, data=data)
+            if isinstance(error, RuntimeFailure) and error.code == "output_truncated":
+                self.last_failure["code"] = "token_limit"
             self._report(kind, model, raw, data, f"{type(error).__name__}: {error}")
             if self._retry_story(kind, error):
                 return
@@ -1648,6 +1755,16 @@ class OllamaClient(QObject):
                 "reason": reason,
                 "finish_reason": data.get("done_reason") if isinstance(data, dict) else None,
                 "usage": safe_usage,
+                **(
+                    {"context_trace": request["context_trace"]}
+                    if "context_trace" in request
+                    else {}
+                ),
+                **(
+                    {"tool_calls_completed": data["tool_calls_completed"]}
+                    if isinstance(data, dict) and "tool_calls_completed" in data
+                    else {}
+                ),
                 **(
                     {
                         "local_timing": {

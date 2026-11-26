@@ -5,6 +5,11 @@ STANDALONE = {"Настройки", "Сохранения", "Фотоальбо�
 TECHNICAL = {"Мастер", "Рассказчик", "Художник", "Разработчик"}
 
 
+def chat_only(window):
+    provider = getattr(window, "ai_provider", None)
+    return provider is not None and provider.currentData() == "lmstudio"
+
+
 def allowed(window, target):
     if window._legacy_controls:
         return True
@@ -12,10 +17,15 @@ def allowed(window, target):
         return False
     context = getattr(window, "_navigation_context", "Главное меню")
     if target in GAME:
-        return bool(window._session.generated_world) and (
-            context in GAME
-            or context == "Главное меню"
-            or getattr(window, "_entering_adventure", False)
+        account = getattr(window, "account_access", None)
+        return (
+            bool(window._session.generated_world)
+            and (account is None or bool(account.lease))
+            and (
+                context in GAME
+                or context == "Главное меню"
+                or getattr(window, "_entering_adventure", False)
+            )
         )
     if target == "Главное меню" or target == context:
         return True

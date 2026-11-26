@@ -254,6 +254,8 @@ def refill(box, values):
 
 
 def refresh(window):
+    from rpg_vkr.ui.navigation_policy import chat_only
+
     if not hasattr(window, "gameplay_group"):
         return
     session = window._session
@@ -261,7 +263,7 @@ def refresh(window):
         window.gameplay_group.hide()
         return
     state = session.gameplay
-    window.gameplay_group.setVisible(state is not None)
+    window.gameplay_group.setVisible(state is not None and not chat_only(window))
     if state is None:
         return
     window.gameplay_group.setEnabled(

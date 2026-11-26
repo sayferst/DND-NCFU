@@ -642,10 +642,7 @@ class Engine:
         return True
 
     def neighbors(self):
-        place = self.scene.place()
-        return sorted(
-            p.id for p in self.scene.places if p.parent == place.id or place.parent == p.id
-        )
+        return self.scene.neighbors()
 
     def travel(self, destination):
         from rpg_vkr.world_library.source_runtime import enabled, speed
@@ -667,9 +664,13 @@ class Engine:
             > self.state["minute"]
         ):
             raise ValueError("Путь временно перекрыт природным событием.")
-        self.scene = replace(self.scene, current=destination)
+        previous = self.scene.current
+        self.scene = self.scene.move_to(destination)
         self.world = replace(self.world, location=self.scene.place().anchor)
-        self.events.append({"kind": "travel", "destination": destination})
+        event = {"kind": "travel", "destination": destination}
+        if self.scene.spatial:
+            event.update(origin=previous, route_id=self.scene.spatial.trail[-1].route_id)
+        self.events.append(event)
         if self.state.get("catalog_revision") == 3:
             visits = self.state["activity"]["visited"]
             visits[destination] = visits.get(destination, 0) + 1

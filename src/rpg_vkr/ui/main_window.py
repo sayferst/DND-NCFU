@@ -36,7 +36,7 @@ from rpg_vkr.ui.narrator_panel import after_action, request_chat, request_local_
 from rpg_vkr.ui.resolution_panel import install_resolution_panel
 from rpg_vkr.ui.role_journal import RoleJournal
 from rpg_vkr.ui.workspace_panel import WorkspaceActions
-from rpg_vkr.ui.workspace_tools import HistoryLineEdit
+from rpg_vkr.ui.workspace_tools import HistoryLineEdit, HistoryTextEdit
 
 
 class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
@@ -46,6 +46,7 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         saves: SaveSlots | None = None,
         *,
         legacy_controls=False,
+        multiline_chat=False,
     ) -> None:
         super().__init__()
         self._legacy_controls = legacy_controls
@@ -166,6 +167,12 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         legend.setWordWrap(True)
         play_layout.addWidget(legend)
         play_layout.addWidget(self.journal, stretch=1)
+        self.retry_narration_button = QPushButton("Повторить описание последнего хода")
+        self.retry_narration_button.hide()
+        from rpg_vkr.ui.narrator_panel import retry_narration
+
+        self.retry_narration_button.clicked.connect(lambda: retry_narration(self))
+        play_layout.addWidget(self.retry_narration_button)
 
         if not self._legacy_controls:
             from rpg_vkr.ui.adventure_panel import retry_world
@@ -217,7 +224,7 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         action_label = QLabel("Ваше действие:")
         play_layout.addWidget(action_label)
         input_row = QHBoxLayout()
-        self.action_input = HistoryLineEdit()
+        self.action_input = HistoryTextEdit() if multiline_chat else HistoryLineEdit()
         self.action_input.setAccessibleName("Ваше действие")
         self.action_input.setPlaceholderText("Опишите действие героя или обратитесь к мастеру")
         self.action_input.setMaxLength(500)
@@ -301,10 +308,11 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             from rpg_vkr.ui.tester_connection import install_tester_connection
 
             install_tester_connection(self)
-        self.action_input.textChanged.connect(lambda text: self._refresh_workspace())
+        self.action_input.textChanged.connect(lambda: self._refresh_workspace())
         self.action_input.textChanged.connect(
-            lambda text: self.send_button.setEnabled(
-                bool(text.strip()) and self._generating_session is not self._session
+            lambda: self.send_button.setEnabled(
+                bool(self.action_input.text().strip())
+                and self._generating_session is not self._session
             )
         )
         self.action_input.returnPressed.connect(self.submit_action)
@@ -538,6 +546,9 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         from rpg_vkr.ui.cloud_gate import require_cloud
 
         lmstudio = self.ai_provider.currentData() == "lmstudio"
+        account = getattr(self, "account_access", None)
+        if account is not None and not account.can_draft():
+            return
         if not lmstudio and not require_cloud(self):
             return
         dialog = CreationDialog(self)
@@ -604,6 +615,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
 
         if self._generating_session is self._session:
             cancel_narration(self)
+            if hasattr(self, "account_access"):
+                self.account_access.leave()
 
     def edit_character(self) -> None:
         dialog = CharacterDialog(self._session.character, self)
@@ -749,11 +762,18 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         self.statusBar().showMessage(f"Сессия сохранена в ячейке {slot}.", 6000)
 
     def load_slot(self, slot: int) -> None:
+        account = getattr(self, "account_access", None)
+        if account is not None and not account.can_draft():
+            return
         try:
             from rpg_vkr.ui.save_loading import read_with_progress
 
             session = read_with_progress(self, self._saves, slot)
-        except SaveError as error:
+            if account is not None and not account.is_admin:
+                session = self._campaign_repository.load(
+                    self._campaign_repository.identity(session)
+                )
+        except (SaveError, ValueError, OSError, sqlite3.Error) as error:
             QMessageBox.warning(self, "Ошибка загрузки", str(error))
             return
         if (
@@ -761,6 +781,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         ) and not self._confirm(
             f"Загрузить ячейку {slot}? Несохранённые изменения текущей сессии будут потеряны."
         ):
+            return
+        if account is not None and session.generated_world and not account.start(session):
             return
         self._generating_session = None
         self.ollama.cancel()
@@ -805,6 +827,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             return
         if hasattr(self, "visuals"):
             self.visuals.close()
+        if hasattr(self, "account_access"):
+            self.account_access.leave()
         if hasattr(self, "campaign_docks"):
             self.campaign_docks.save()
         if hasattr(self, "motion"):
@@ -829,7 +853,14 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         from rpg_vkr.ui.cloud_gate import require_cloud, require_world
 
         if self.ai_provider.currentData() == "lmstudio":
-            if not self.ollama.busy and require_cloud(self) and require_world(self):
+            from rpg_vkr.ui.v2_accounts import active
+
+            if (
+                not self.ollama.busy
+                and require_cloud(self)
+                and require_world(self)
+                and active(self)
+            ):
                 request_chat(self, action)
             return
         if not self._legacy_controls:

@@ -9,6 +9,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
+from rpg_vkr.domain.spatial import committed_travels
 from rpg_vkr.storage.catalog import live_records
 
 APPLICATION_ID = 1145980237
@@ -72,6 +73,15 @@ class CampaignRepository:
                     text TEXT NOT NULL, search_text TEXT NOT NULL,
                     PRIMARY KEY(campaign,ordinal));
                 CREATE INDEX IF NOT EXISTS transcripts_turn ON transcripts(campaign,turn);
+                CREATE TABLE IF NOT EXISTS geography(
+                    campaign TEXT PRIMARY KEY, revision INTEGER NOT NULL, payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS travel_events(
+                    campaign TEXT NOT NULL, turn INTEGER NOT NULL, ordinal INTEGER NOT NULL,
+                    route TEXT NOT NULL, origin TEXT NOT NULL, destination TEXT NOT NULL,
+                    PRIMARY KEY(campaign,turn,ordinal));
+                CREATE TABLE IF NOT EXISTS generation_checkpoints(
+                    campaign TEXT PRIMARY KEY, input_signature TEXT NOT NULL,
+                    payload_digest TEXT NOT NULL, payload TEXT NOT NULL);
             """)
         self._last_token = None
         self._retained = None
@@ -96,6 +106,8 @@ class CampaignRepository:
             "reason",
             "finish_reason",
             "usage",
+            "tool_calls_completed",
+            "context_trace",
             "warnings",
             "world_committed",
         }
@@ -123,6 +135,63 @@ class CampaignRepository:
                 (self.identity(session),),
             ).fetchall()
         return [{"event_type": t, "outcome": o, "code": c, "count": n} for t, o, c, n in rows]
+
+    def model_context_traces(self, session):
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT payload FROM model_calls WHERE campaign=? AND event_type='model_response' "
+                "AND json_type(payload,'$.context_trace')='object' ORDER BY rowid DESC LIMIT 12",
+                (self.identity(session),),
+            ).fetchall()
+        fields = (
+            "turn_id",
+            "stage",
+            "model",
+            "outcome",
+            "usage",
+            "context_trace",
+            "tool_calls_completed",
+        )
+        return [
+            {key: row.get(key) for key in fields} for (raw,) in rows if (row := json.loads(raw))
+        ]
+
+    def checkpoint_seed(self, session, seed):
+        from rpg_vkr.domain.adventure import input_signature
+
+        expected = input_signature(session.campaign, session.progress.class_id)
+        if session.generated_world or seed.signature != expected:
+            raise ValueError("Контрольная точка относится к другой анкете.")
+        payload = dump(seed.to_dict())
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "INSERT OR REPLACE INTO generation_checkpoints VALUES(?,?,?,?)",
+                (
+                    self.identity(session),
+                    expected,
+                    hashlib.sha256(payload.encode()).hexdigest(),
+                    payload,
+                ),
+            )
+
+    def generation_seed(self, session):
+        from rpg_vkr.domain.adventure import WorldSeed, input_signature
+
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute(
+                "SELECT input_signature,payload_digest,payload FROM generation_checkpoints "
+                "WHERE campaign=?",
+                (self.identity(session),),
+            ).fetchone()
+        if not row or row[0] != input_signature(session.campaign, session.progress.class_id):
+            return None
+        raw = row[2].encode()
+        if len(raw) > 4 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != row[1]:
+            raise ValueError("Контрольная точка мира повреждена.")
+        seed = WorldSeed.from_dict(json.loads(raw))
+        if seed.signature != row[0]:
+            raise ValueError("Контрольная точка мира не соответствует анкете.")
+        return seed
 
     def sync(self, session):
         token = (
@@ -183,6 +252,38 @@ class CampaignRepository:
             )
             db.execute("DELETE FROM current_events WHERE campaign=?", (campaign,))
             db.execute("DELETE FROM transcripts WHERE campaign=?", (campaign,))
+            if session.generated_world:
+                db.execute("DELETE FROM generation_checkpoints WHERE campaign=?", (campaign,))
+            state = session.interactive_world
+            if state and state.spatial is not None:
+                db.execute(
+                    "INSERT OR REPLACE INTO geography VALUES(?,?,?)",
+                    (
+                        campaign,
+                        revision,
+                        dump(
+                            {
+                                "places": [asdict(p) for p in state.places],
+                                "routes": [asdict(r) for r in state.spatial.routes],
+                                "current": state.current,
+                                "visited": sorted(session.visited_places),
+                                "surveys": [asdict(s) for s in state.spatial.surveys],
+                            }
+                        ),
+                    ),
+                )
+                db.execute("DELETE FROM travel_events WHERE campaign=?", (campaign,))
+                db.executemany(
+                    "INSERT INTO travel_events VALUES(?,?,?,?,?,?)",
+                    [
+                        (campaign, index, ordinal, move.route_id, move.origin, move.destination)
+                        for index, turn in enumerate(session.turns, 1)
+                        for ordinal, move in enumerate(committed_travels(turn), 1)
+                    ],
+                )
+            else:
+                db.execute("DELETE FROM geography WHERE campaign=?", (campaign,))
+                db.execute("DELETE FROM travel_events WHERE campaign=?", (campaign,))
             db.executemany(
                 "INSERT INTO transcripts VALUES (?,?,?,?,?)",
                 [
@@ -371,6 +472,30 @@ class CampaignRepository:
             return db.execute(
                 "SELECT id,hero,title,updated_at FROM campaigns ORDER BY updated_at DESC LIMIT 50"
             ).fetchall()
+
+    def geography(self, id):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN")
+            row = db.execute(
+                "SELECT revision,payload FROM geography WHERE campaign=?", (id,)
+            ).fetchone()
+            if row is None:
+                return None
+            moves = [
+                {
+                    "turn": index,
+                    "step": ordinal,
+                    "route": route,
+                    "origin": origin,
+                    "destination": destination,
+                }
+                for index, ordinal, route, origin, destination in db.execute(
+                    "SELECT turn,ordinal,route,origin,destination FROM travel_events "
+                    "WHERE campaign=? ORDER BY turn,ordinal",
+                    (id,),
+                )
+            ]
+        return json.loads(row[1]) | {"revision": row[0], "travel": moves}
 
     def load(self, id):
         from rpg_vkr.application import Session

@@ -6,8 +6,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QTextCursor
+from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
 
 @dataclass(frozen=True)
@@ -80,13 +81,7 @@ def save_preferences(path: Path, preferences: ReadingPreferences) -> None:
     atomic_text(path, json.dumps(asdict(preferences), ensure_ascii=False, indent=2) + "\n")
 
 
-class HistoryLineEdit(QLineEdit):
-    """Up/Down browse at most 100 submitted actions and restore the current draft."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.set_history([])
-
+class ActionHistory:
     def set_history(self, actions: list[str]) -> None:
         self._history = actions[-100:]
         self._position = len(self._history)
@@ -95,16 +90,69 @@ class HistoryLineEdit(QLineEdit):
     def remember(self, action: str) -> None:
         self.set_history([*self._history, action])
 
+    def browse(self, key):
+        if self._position == len(self._history):
+            self._draft = self.text()
+        direction = -1 if key == Qt.Key.Key_Up else 1
+        self._position = max(0, min(len(self._history), self._position + direction))
+        self.setText(
+            self._draft if self._position == len(self._history) else self._history[self._position]
+        )
+
+
+class HistoryLineEdit(QLineEdit, ActionHistory):
+    """Up/Down browse at most 100 submitted actions and restore the current draft."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_history([])
+
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down) and not event.modifiers():
-            if self._position == len(self._history):
-                self._draft = self.text()
-            direction = -1 if event.key() == Qt.Key.Key_Up else 1
-            self._position = max(0, min(len(self._history), self._position + direction))
-            self.setText(
-                self._draft
-                if self._position == len(self._history)
-                else self._history[self._position]
-            )
+            self.browse(event.key())
+            return
+        super().keyPressEvent(event)
+
+
+class HistoryTextEdit(QPlainTextEdit, ActionHistory):
+    returnPressed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.maximum_length = 500
+        self.set_history([])
+        self.setMaximumHeight(100)
+        self.setMinimumHeight(55)
+        self.setToolTip("Enter — отправить · Shift+Enter — новая строка · Ctrl+↑/↓ — история")
+        self.textChanged.connect(self.limit)
+
+    def text(self):
+        return self.toPlainText()
+
+    def setText(self, text):
+        self.setPlainText(text[: self.maximum_length])
+        self.moveCursor(QTextCursor.MoveOperation.End)
+
+    def setMaxLength(self, value):
+        self.maximum_length = value
+        self.limit()
+
+    def limit(self):
+        text = self.toPlainText()
+        if len(text) > self.maximum_length:
+            self.setText(text)
+
+    def keyPressEvent(self, event):
+        if (
+            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        ):
+            self.returnPressed.emit()
+            return
+        if (
+            event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)
+            and event.modifiers() == Qt.KeyboardModifier.ControlModifier
+        ):
+            self.browse(event.key())
             return
         super().keyPressEvent(event)

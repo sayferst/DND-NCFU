@@ -1,5 +1,6 @@
 """Generic possessions, containers and adjacent places, changed by checked transactions."""
 
+import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, replace
@@ -7,6 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from rpg_vkr.domain.character import AbilityCheck, resolve_ability_check
 from rpg_vkr.domain.combat import ACTORS
 from rpg_vkr.domain.dice import D20Roll
+from rpg_vkr.domain.spatial import Route, RouteSplit, SpatialMap, Survey, Travel
 from rpg_vkr.domain.world import LOCATIONS
 
 
@@ -92,6 +94,7 @@ class InteractiveWorld:
     things: tuple[Thing, ...]
     version: str = "interactive-world-1"
     actors: tuple[ActorRef, ...] = ()
+    spatial: SpatialMap | None = None
 
     @property
     def actor_refs(self):
@@ -115,6 +118,13 @@ class InteractiveWorld:
         ):
             raise ValueError("Мир превышает поддерживаемые пределы.")
         places = {p.id: p for p in self.places}
+        if self.spatial is not None:
+            if self.version != "interactive-world-4":
+                raise ValueError("Граф требует современный формат мира.")
+            names = {(p.parent, " ".join(p.name.casefold().split())) for p in self.places}
+            if len(names) != len(self.places):
+                raise ValueError("В одной территории уже есть место с таким названием.")
+            self.spatial.validate(set(places), self.current)
         things = {t.id: t for t in self.things}
         actors = {a.id: a for a in self.actor_refs}
         if len(actors) != len(self.actor_refs) or any(
@@ -198,20 +208,94 @@ class InteractiveWorld:
         items = self.carried()
         return "; ".join(f"{t.name} ×{t.quantity}" for t in items) or "нет дополнительных предметов"
 
+    def neighbors(self):
+        if self.spatial is None:
+            place = self.place()
+            return sorted(p.id for p in self.places if p.parent == place.id or place.parent == p.id)
+        return sorted(
+            {
+                r.destination if r.origin == self.current else r.origin
+                for r in self.spatial.active
+                if r.origin == self.current or (r.bidirectional and r.destination == self.current)
+            }
+        )
+
+    def move_to(self, destination, *, append=False):
+        if destination == self.current:
+            return self
+        if destination not in self.neighbors():
+            raise ValueError("Нужен связный путь: нельзя перескочить через неизвестное место.")
+        if self.spatial is None:
+            return replace(self, current=destination)
+        route = next(r for r in self.spatial.active if r.connects(self.current, destination))
+        trail = self.spatial.trail if append else ()
+        return replace(
+            self,
+            current=destination,
+            spatial=replace(
+                self.spatial, trail=trail + (Travel(route.id, self.current, destination),)
+            ),
+        )
+
+    def with_discovered_places(self, new_places, split=None):
+        graph = self.spatial
+        if split is not None and graph is None:
+            raise ValueError("Разделение требует ранее подтверждённого маршрута.")
+        if graph is not None:
+            surveyed = {s.place for s in graph.surveys}
+            if any(p.parent in surveyed for p in new_places):
+                raise ValueError("Обследованная территория не допускает заднего числа.")
+            edges = tuple(
+                Route(
+                    "route_" + hashlib.sha256(f"{p.parent}/{p.id}".encode()).hexdigest()[:24],
+                    p.parent,
+                    p.id,
+                )
+                for p in new_places
+                if split is None or p.id != split.place
+            )
+            graph = replace(graph, routes=graph.routes + edges, trail=())
+            if split is not None:
+                graph = graph.split(split)
+        return replace(self, places=self.places + tuple(new_places), spatial=graph)
+
+    def survey(self, turn_index):
+        if self.spatial is None:
+            raise ValueError("Обследование требует пространственного мира.")
+        if any(row.place == self.current for row in self.spatial.surveys):
+            return self
+        children = tuple(sorted(p.id for p in self.places if p.parent == self.current))
+        note = Survey(self.current, turn_index, children)
+        return replace(self, spatial=replace(self.spatial, surveys=self.spatial.surveys + (note,)))
+
     def context(self):
-        return {
+        data = {
             "current": self.current,
             "place": asdict(self.place()),
             "places": [asdict(p) for p in self.places],
             "objects": [self.thing_dict(t) | {"available_here": self.here(t)} for t in self.things],
             "actors_here": [a.id for a in self.actor_refs if a.place == self.current],
         }
+        if self.spatial is not None:
+            reachable = set(self.neighbors())
+            data["routes_here"] = [
+                asdict(route)
+                for route in self.spatial.active
+                if any(route.connects(self.current, p) for p in reachable)
+            ]
+            data["survey_here"] = next(
+                (asdict(note) for note in self.spatial.surveys if note.place == self.current),
+                None,
+            )
+        return data
 
     def to_dict(self):
         value = asdict(self)
         value["things"] = [self.thing_dict(t) for t in self.things]
         if self.version == "interactive-world-1":
             value.pop("actors")
+        if self.spatial is None:
+            value.pop("spatial")
         return value
 
     def thing_dict(self, thing):
@@ -222,10 +306,10 @@ class InteractiveWorld:
 
     @classmethod
     def from_dict(cls, data):
-        fields = set(cls.__dataclass_fields__)
+        fields = set(cls.__dataclass_fields__) - {"spatial"}
         if isinstance(data, dict) and data.get("version") == "interactive-world-1":
             fields.discard("actors")
-        if not isinstance(data, dict) or set(data) != fields:
+        if not isinstance(data, dict) or set(data) not in (fields, fields | {"spatial"}):
             raise ValueError("Неверное состояние предметов мира.")
         return cls(
             data["current"],
@@ -233,6 +317,7 @@ class InteractiveWorld:
             tuple(Thing(**t) for t in data["things"]),
             data["version"],
             tuple(ActorRef(**a) for a in data.get("actors", ())),
+            SpatialMap.from_dict(data["spatial"]) if "spatial" in data else None,
         )
 
 
@@ -244,7 +329,7 @@ class Step:
     destination: str = ""
 
     def __post_init__(self):
-        if self.op not in {"take", "drop", "put", "give", "move", "look", "inventory"}:
+        if self.op not in {"take", "drop", "put", "give", "move", "look", "inventory", "survey"}:
             raise ValueError("Эта операция мира пока не поддержана.")
         if self.target:
             identifier(self.target)
@@ -258,26 +343,48 @@ class Step:
 class WorldPlan:
     steps: tuple[Step, ...]
     places: tuple[Place, ...] = ()
+    split_route: RouteSplit | None = None
 
     def __post_init__(self):
         if len(self.steps) > 6 or len(self.places) > 2:
             raise ValueError("Разделите длинную цепочку действий на несколько сообщений.")
         if self.places and not self.steps:
             raise ValueError("Новое место требует подтверждённого перехода.")
+        if self.split_route is not None and self.split_route.place not in {
+            p.id for p in self.places
+        }:
+            raise ValueError("Разделение маршрута требует нового места.")
 
     def to_dict(self):
-        return asdict(self)
+        data = asdict(self)
+        if self.split_route is None:
+            data.pop("split_route")
+        return data
+
+    def prefix(self, count):
+        steps = self.steps[:count]
+        visited = {step.target for step in steps if step.op == "move"}
+        return WorldPlan(
+            steps,
+            tuple(p for p in self.places if p.id in visited),
+            self.split_route if self.split_route and self.split_route.place in visited else None,
+        )
 
     @classmethod
     def from_dict(cls, data):
-        if not isinstance(data, dict) or set(data) != {"steps", "places"}:
+        if not isinstance(data, dict) or set(data) not in (
+            {"steps", "places"},
+            {"steps", "places", "split_route"},
+        ):
             raise ValueError("Неверный план действий мира.")
         if not isinstance(data["steps"], (tuple, list)) or not isinstance(
             data["places"], (tuple, list)
         ):
             raise ValueError("Неверный список действий.")
         return cls(
-            tuple(Step(**s) for s in data["steps"]), tuple(Place(**p) for p in data["places"])
+            tuple(Step(**s) for s in data["steps"]),
+            tuple(Place(**p) for p in data["places"]),
+            RouteSplit(**data["split_route"]) if "split_route" in data else None,
         )
 
 
@@ -299,7 +406,7 @@ def nonexecuting(text, roots=None):
         return True
     action = roots or (
         r"(?:брать|бер|взя|взять|возьм|забир|забер|идти|иду|пой|ухо|уй|бег|отда|даю|"
-        r"брос|выки|клад|подним|прыга|уби|атак|леч|колд|переда)"
+        r"брос|выки|клад|подним|прыга|уби|атак|леч|колд|переда|обследу)"
     )
     return bool(re.search(r"\bне\s+(?:(?:хочу|буду|собираюсь|стану)\s+)?" + action + r"\w*", value))
 
@@ -322,6 +429,7 @@ def bind_plan(text, plan, *, confirmed=False):
         "put": r"клад|кладу|лож|переклад|убира|помещ",
         "give": r"даю|отда|возвращ|верн|переда|вруча|дарю",
         "move": r"ид[ту]|пой[дт]|бег|убеж|ухож|уй[дт]|направ|дви[гж]|отправ|глуб|прочь|верн",
+        "survey": r"обслед|тщательно\s+исслед",
     }
     for step in plan.steps:
         if step.op in cues and not re.search(cues[step.op], value) and not confirmed:
@@ -356,12 +464,23 @@ def apply_plan(before, plan, *, check_succeeded=True, turn_index=1):
         if new.anchor != next(p.anchor for p in places if p.id == new.parent):
             raise ValueError("Новое место не может менять регион скрытым переходом.")
         places.append(new)
-    state = replace(before, places=tuple(places))
+    state = before.with_discovered_places(plan.places, plan.split_route)
     witnesses, messages, risky = set(), [], False
     stopped_state = stopped_messages = stopped_witnesses = None
     stopped_index = None
     for index, step in enumerate(plan.steps):
         current_things = {t.id: t for t in state.things}
+        if step.op == "survey":
+            if step.target not in ("", state.current):
+                raise ValueError("Обследовать можно только текущее место.")
+            state = state.survey(turn_index)
+            children = [p.name for p in state.places if p.parent == state.current]
+            messages.append(
+                f"Обследовано: {state.place().name}. Подтверждённые места: "
+                + (", ".join(children) if children else "нет")
+                + "."
+            )
+            continue
         if step.op in {"look", "inventory"}:
             if step.op == "inventory":
                 if step.target not in {"", "hero"}:
@@ -389,13 +508,7 @@ def apply_plan(before, plan, *, check_succeeded=True, turn_index=1):
             if step.target not in {p.id for p in state.places}:
                 raise ValueError("Такое место ещё не зарегистрировано.")
             target = state.place(step.target)
-            if (
-                target.id != state.current
-                and target.parent != state.current
-                and state.place().parent != target.id
-            ):
-                raise ValueError("Нужен связный путь: нельзя перескочить через неизвестное место.")
-            state = replace(state, current=target.id)
+            state = state.move_to(target.id, append=True)
             messages.append("Вы переместились: " + target.name + ".")
             continue
         if step.target not in current_things:
@@ -459,13 +572,22 @@ def apply_plan(before, plan, *, check_succeeded=True, turn_index=1):
     if risky and not check_succeeded:
         if before.version == "interactive-world-4":
             visited_prefix = {s.target for s in plan.steps[:stopped_index] if s.op == "move"}
+            keep = {old.id for old in before.places} | visited_prefix
+            graph = stopped_state.spatial
+            if graph is not None:
+                graph = replace(
+                    graph,
+                    routes=tuple(r for r in graph.routes if {r.origin, r.destination} <= keep),
+                    surveys=tuple(
+                        replace(s, children=tuple(c for c in s.children if c in keep))
+                        for s in graph.surveys
+                        if s.place in keep
+                    ),
+                )
             state = replace(
                 stopped_state,
-                places=tuple(
-                    p
-                    for p in stopped_state.places
-                    if p.id in {old.id for old in before.places} or p.id in visited_prefix
-                ),
+                places=tuple(p for p in stopped_state.places if p.id in keep),
+                spatial=graph,
             )
             witnesses = set(stopped_witnesses)
             messages = [
@@ -495,7 +617,11 @@ class Interaction:
     version: str = "interaction-homebrew-1"
 
     def to_dict(self):
-        return asdict(self) | {"before": self.before.to_dict(), "after": self.after.to_dict()}
+        return asdict(self) | {
+            "before": self.before.to_dict(),
+            "after": self.after.to_dict(),
+            "plan": self.plan.to_dict(),
+        }
 
     @classmethod
     def restore(cls, data, dice, turn_index):

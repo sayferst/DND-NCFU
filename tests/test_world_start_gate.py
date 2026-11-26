@@ -140,6 +140,24 @@ def test_lmstudio_compact_window_prioritizes_chronicle(modern):
     assert not modern.action_input.isHidden()
 
 
+def test_lmstudio_resume_checked_world_checkpoint_without_a_second_model_call(modern, monkeypatch):
+    from rpg_vkr.domain.adventure import build_world
+
+    modern.ai_provider.setCurrentIndex(modern.ai_provider.findData("lmstudio"))
+    draft = modern._session
+    repo = modern._campaign_repository
+    seed = build_world(world_value(), draft, "checked-test", spatial=True)
+    repo.checkpoint_seed(draft, seed)
+    modern._session = repo.load(repo.identity(draft))
+    monkeypatch.setattr(modern.ollama, "generate_world", lambda *_: pytest.fail("duplicate seed"))
+    begin_world(modern)
+    assert modern._session.generated_world
+    assert json.loads(json.dumps(modern._session.chronicle.seed.to_dict())) == json.loads(
+        json.dumps(seed.to_dict())
+    )
+    assert repo.generation_seed(modern._session) is None
+
+
 def test_invalid_world_has_visible_error_and_can_retry_same_hero(modern, monkeypatch, qt_app):
     with router_server(world_seed="Это рассказ вместо объекта мира") as (url, records):
         configure(modern, monkeypatch, url)

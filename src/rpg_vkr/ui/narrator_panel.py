@@ -271,6 +271,11 @@ def provider_changed(window):
         from rpg_vkr.ui.visuals_panel import sync_visual_mode
 
         sync_visual_mode(window)
+        from rpg_vkr.ui.gameplay_panel import refresh as refresh_gameplay
+        from rpg_vkr.ui.unified_panel import refresh as refresh_unified
+
+        refresh_gameplay(window)
+        refresh_unified(window)
 
 
 def cancel_if_busy(window):
@@ -556,7 +561,30 @@ def select_faun(window):
     refresh_connection_layout(window)
 
 
+def has_pending_narration(window):
+    session = window._session
+    if not session.turns or any(n.turn_index == len(session.turns) for n in session.narrations):
+        return False
+    turn = session.turns[-1]
+    return bool(turn.gameplay or turn.interaction or turn.combat or turn.trade or turn.challenge)
+
+
+def retry_narration(window):
+    if (
+        window.ai_provider.currentData() == "lmstudio"
+        and not window.ollama.busy
+        and has_pending_narration(window)
+    ):
+        window._model_turn_open = False
+        window._model_base_turn = len(window._session.turns)
+        request_narration(window)
+
+
 def request_narration(window):
+    from rpg_vkr.ui.v2_accounts import active
+
+    if not active(window):
+        return
     if not getattr(window, "_model_turn_open", False):
         window.ollama.begin_turn()
         window._telemetry_session = window._session
@@ -970,6 +998,10 @@ def accept_world_plan(window, result):
         or not world_agent_enabled(window)
     ):
         return
+    from rpg_vkr.ui.v2_accounts import active
+
+    if not active(window):
+        return
     from rpg_vkr.domain.catalog import (
         Registration,
         register,
@@ -1043,6 +1075,8 @@ def accept_world_plan(window, result):
             cancel_narration(window)
             return
         cancel_narration(window)
+        if not active(window):
+            return
         window._session.perform_gameplay(
             proposal["command"], proposal["args"], window._session._request_token(), action=text
         )
@@ -1090,6 +1124,8 @@ def accept_world_plan(window, result):
             cancel_narration(window)
             return
         cancel_narration(window)
+        if not active(window):
+            return
         window._session.submit_trade(
             text,
             trade["merchant_id"],
@@ -1178,6 +1214,8 @@ def accept_world_plan(window, result):
             cancel_narration(window)
             return
         cancel_narration(window)
+        if not active(window):
+            return
         try:
             window._session.submit_actor_attempt(
                 text,
@@ -1347,6 +1385,8 @@ def accept_world_plan(window, result):
         window.narrator_status.setText("Попытка отменена; предметы и кубики не изменены.")
         return
     cancel_narration(window)
+    if not active(window):
+        return
     try:
         if definitions or entities:
             window._session.register_catalog(text, definitions, entities, reason, record.model)
@@ -1424,6 +1464,10 @@ def request_challenge(window, text, *, suggested_kind=None, assessment=None):
 
 
 def accept_intent(window, intent, profile=None):
+    from rpg_vkr.ui.v2_accounts import active
+
+    if not active(window):
+        return
     if (
         window._chat_text is None
         or window._narrating_session is not window._session
@@ -1519,6 +1563,10 @@ def accept_intent(window, intent, profile=None):
 
 
 def accept_proposal(window, proposal, *, source=None):
+    from rpg_vkr.ui.v2_accounts import active
+
+    if not active(window):
+        return
     if (
         window._chat_text is None
         or window._narrating_session is not window._session
@@ -1597,6 +1645,9 @@ def export_campaign(window):
 
 
 def import_campaign(window):
+    if hasattr(window, "account_access"):
+        window.statusBar().showMessage("В режиме аккаунта доступны кампании из своего архива.")
+        return
     import sqlite3
 
     from PySide6.QtWidgets import QFileDialog, QMessageBox
@@ -1641,6 +1692,10 @@ def accept_narration(window, note):
         or not window.enable_local_narrator.isChecked()
     ):
         return
+    from rpg_vkr.ui.v2_accounts import active
+
+    if not active(window):
+        return
     try:
         window._session.add_narration(note)
     except ValueError:
@@ -1655,6 +1710,7 @@ def accept_narration(window, note):
     window._render_journal()
     window._refresh_slots()
     window._model_turn_open = False
+    window._persist_campaign()
     window.narrator_status.setText("Рассказ добавлен. Сохраните сессию в ячейку для продолжения.")
     refresh_narrator_panels(window)
 
@@ -1744,6 +1800,11 @@ def refresh_narrator_panels(window):
     ):
         cancel_narration(window)
     enabled, busy = window.enable_local_narrator.isChecked(), window.ollama.busy
+    if hasattr(window, "retry_narration_button"):
+        window.retry_narration_button.setVisible(
+            window.ai_provider.currentData() == "lmstudio" and has_pending_narration(window)
+        )
+        window.retry_narration_button.setEnabled(enabled and not busy)
     window.find_models_button.setEnabled(not busy)
     window.local_model.setEnabled(enabled and not busy)
     window.auto_narration.setEnabled(enabled)

@@ -72,15 +72,43 @@ def local_server(*, mode="ok", delay=0, delay_path="/api/chat"):
                     }
                 ).encode()
             elif self.path == "/v1/chat/completions":
+                completion = {
+                    "finish_reason": "length" if mode == "truncated" else "stop",
+                    "message": {"content": json.dumps({"narration": TEXT})},
+                }
+                if mode in {"with_tool", "unknown_tool"}:
+                    if len(requests) == 2:
+                        completion = {
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "catalog-call-1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "catalog_lookup"
+                                            if mode == "with_tool"
+                                            else "other",
+                                            "arguments": '{"query":"Кинжал"}',
+                                        },
+                                    }
+                                ],
+                            },
+                        }
+                    else:
+                        completion["message"]["content"] = json.dumps(
+                            {
+                                "steps": [],
+                                "places": [],
+                                "check": "none",
+                                "reply": TEXT,
+                            }
+                        )
                 payload = json.dumps(
                     {
                         "model": "lm-test",
-                        "choices": [
-                            {
-                                "finish_reason": "length" if mode == "truncated" else "stop",
-                                "message": {"content": json.dumps({"narration": TEXT})},
-                            }
-                        ],
+                        "choices": [completion],
                     }
                 ).encode()
             elif self.path == "/api/generate":
@@ -313,6 +341,45 @@ def test_lmstudio_qt_transport_uses_loaded_instance_and_rejects_truncation(qt_ap
         assert [path for path, _ in requests] == ["/api/v1/models", "/v1/chat/completions"]
         assert "max_tokens" in requests[1][1] and "options" not in requests[1][1]
         assert (bool(notes), bool(failures)) == (mode == "ok", mode != "ok")
+
+
+@pytest.mark.parametrize("mode", ["with_tool", "unknown_tool"])
+def test_lmstudio_world_plan_tool_receipt_is_accepted_only_for_registered_tool(
+    qt_app, monkeypatch, tmp_path, mode
+):
+    from rpg_vkr.model_runtime.tools import ReadTool
+    from rpg_vkr.world_library import model_tools
+
+    records = []
+
+    def lookup(args):
+        records.append(args)
+        return {"status": "no_match", "matches": []}
+
+    monkeypatch.setenv("RPG_VKR_WORLD_LIBRARY", str(tmp_path / "fake.sqlite3"))
+    monkeypatch.setattr(
+        model_tools, "catalog_tools", lambda _: {"catalog_lookup": ReadTool("Catalog", {}, lookup)}
+    )
+    with local_server(mode=mode) as (base_url, requests):
+        client = OllamaClient()
+        client.use_lmstudio(base_url + "/v1")
+        client.list_models()
+        wait_for(qt_app, lambda: not client.busy)
+        plans, errors = [], []
+        client.world_plan_ready.connect(plans.append)
+        client.failed.connect(errors.append)
+        session = Session(seed=42)
+        client.plan_world(
+            build_frame(session), "lm-test", "опиши место", session.interaction_state().context()
+        )
+        wait_for(qt_app, lambda: bool(plans or errors))
+        if mode == "unknown_tool":
+            assert errors and not plans and not records and len(requests) == 2
+        else:
+            assert plans and not errors and records == [{"query": "Кинжал"}]
+            assert requests[-1][1]["messages"][-1]["tool_call_id"] == "catalog-call-1"
+            assert client.events[-1]["tool_calls_completed"] == 1
+            assert client.events[-1]["context_trace"]["loaded_context"] == 32768
 
 
 def test_local_only_models_exclude_cloud_remote_and_empty_refs():

@@ -13,6 +13,7 @@ def main() -> int:
     mode.add_argument("--verify-saved-campaign", metavar="DIRECTORY")
     parser.add_argument("--report")
     parser.add_argument("--data-dir")
+    parser.add_argument("--v2-accounts", metavar="PORT", type=int)
     args = parser.parse_args(sys.argv[1:])
     if args.data_dir:
         os.environ["RPG_VKR_DATA_DIR"] = args.data_dir
@@ -61,9 +62,24 @@ def main() -> int:
         try:
             splash.set_stage(85, "Подготовка интерфейса")
             app.processEvents()
-            from rpg_vkr.ui.main_window import MainWindow
+            if args.v2_accounts is None:
+                from rpg_vkr.ui.main_window import MainWindow
 
-            app._main_window = MainWindow()
+                app._main_window = MainWindow()
+            else:
+                from rpg_vkr.resources import data_directory
+                from rpg_vkr.ui.v2_accounts import launch
+
+                splash.hide()
+                app.setQuitOnLastWindowClosed(False)
+                try:
+                    app._main_window = launch(args.v2_accounts, data_directory())
+                finally:
+                    app.setQuitOnLastWindowClosed(True)
+                if app._main_window is None:
+                    splash.close()
+                    app.quit()
+                    return
             splash.set_stage(100, "Добро пожаловать")
             app._main_window.show()
             splash.close()

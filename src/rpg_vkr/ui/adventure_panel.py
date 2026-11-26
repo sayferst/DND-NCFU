@@ -223,6 +223,9 @@ def find_memory(window):
 
 
 def recover(window):
+    account = getattr(window, "account_access", None)
+    if account is not None and not account.can_draft():
+        return
     id = window.campaign_choice.currentData()
     if not id or not window._campaign_repository:
         return
@@ -236,6 +239,8 @@ def recover(window):
         session = read_with_progress(window, window._campaign_repository, id)
     except (OSError, ValueError, sqlite3.Error) as error:
         window.diary_status.setText("Кампания не открыта: " + str(error))
+        return
+    if account is not None and session.generated_world and not account.start(session):
         return
     window._generating_session = None
     window.ollama.cancel()
@@ -254,6 +259,9 @@ def retry_world(window):
     from rpg_vkr.ui.cloud_gate import require_cloud
 
     session = window._session
+    account = getattr(window, "account_access", None)
+    if account is not None and not account.can_draft():
+        return
     if window._generating_session is session or not require_cloud(window):
         return
     if session.turns and session.progress.enabled and not session.generated_world:
@@ -304,13 +312,26 @@ def begin_world(window):
     from rpg_vkr.ui.cloud_gate import require_cloud
     from rpg_vkr.ui.narrator_panel import cancel_narration, prepare_model
 
-    if window._generating_session is window._session or not require_cloud(window):
+    if window._generating_session is window._session:
         return
     session = window._session
     if not session.progress.enabled or session.turns or session.generated_world:
         window.world_generation_status.setText("Создайте нового героя, чтобы начать новый мир.")
         return
+    local = window.ai_provider.currentData() == "lmstudio"
+    seed = None
+    if local and window._campaign_repository:
+        try:
+            seed = window._campaign_repository.generation_seed(session)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            window.world_generation_status.setText(str(error))
+            return
+    if seed is None and not require_cloud(window):
+        return
     cancel_narration(window)
+    account = getattr(window, "account_access", None)
+    if account is not None and not account.start(session):
+        return
     window._generating_session = session
     window._world_generation_error = None
     window._world_seed_attempts = 0
@@ -320,6 +341,9 @@ def begin_world(window):
     window.action_input.setEnabled(False)
     window.send_button.setEnabled(False)
     refresh_world_start(window)
+    if seed is not None:
+        finish_world(window, seed, "Кампания восстановлена из проверенной контрольной точки.")
+        return
     if window.enable_local_narrator.isChecked() and prepare_model(window):
         request_world(window)
     else:
@@ -391,7 +415,10 @@ def accept_world(window, value):
         window.world_creation_screen.stage.setText("Проверяем созданный мир и его жителей…")
     try:
         seed = build_world(
-            value, window._session, window.ollama.response_model or window.local_model.currentText()
+            value,
+            window._session,
+            window.ollama.response_model or window.local_model.currentText(),
+            spatial=window.ai_provider.currentData() == "lmstudio",
         )
     except (ValueError, TypeError, KeyError) as error:
         if window._world_seed_attempts < 2:
@@ -399,6 +426,12 @@ def accept_world(window, value):
         else:
             generation_failed(window, "Модель дважды нарушила формат: " + str(error))
         return
+    if window.ai_provider.currentData() == "lmstudio" and window._campaign_repository:
+        try:
+            window._campaign_repository.checkpoint_seed(window._session, seed)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            generation_failed(window, "Контрольная точка не записана: " + str(error))
+            return
     finish_world(
         window, seed, "Мир создан мастером. Сюжетный замысел сохранён отдельно от знаний героя."
     )
@@ -407,7 +440,26 @@ def accept_world(window, value):
 def finish_world(window, seed, status):
     if getattr(window, "_generating_session", None) is not window._session:
         return
-    window._session.start_world(seed)
+    from rpg_vkr.ui.v2_accounts import active
+
+    if not active(window):
+        generation_failed(window, "Доступ к игровой сессии истёк.")
+        return
+    repository = window._campaign_repository
+    persisted = repository is not None and window.ai_provider.currentData() == "lmstudio"
+    draft = window._session.to_dict() if persisted else None
+    version = window._session.schema_version
+    try:
+        window._session.start_world(seed)
+        if persisted:
+            repository.sync(window._session)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        if draft is not None:
+            from rpg_vkr.application import Session
+
+            window._generating_session = window._session = Session.from_dict(draft, version=version)
+        generation_failed(window, "Не удалось подтвердить создание мира: " + str(error))
+        return
     window._generating_session = None
     window.action_input.setEnabled(True)
     window.send_button.setEnabled(bool(window.action_input.text().strip()))
@@ -444,6 +496,8 @@ def generation_failed(window, message):
                 request_world(window, message)
                 return
             window._generating_session = None
+            if hasattr(window, "account_access"):
+                window.account_access.leave()
             window._world_generation_error = (window._session, message)
             window.action_input.setEnabled(True)
             window.send_button.setEnabled(bool(window.action_input.text().strip()))

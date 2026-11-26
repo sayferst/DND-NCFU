@@ -31,6 +31,32 @@ class ToolConversation:
     responses: tuple[Completion, ...]
 
 
+def tool_messages(response, tools, seen, max_calls, *, cancelled=lambda: False):
+    calls = response.tool_calls
+    if not calls or len(seen) + len(calls) > max_calls:
+        raise RuntimeFailure("tool_limit")
+    batch = set()
+    for call in calls:
+        ident = call["id"]
+        if ident in seen or ident in batch:
+            raise RuntimeFailure("duplicate_tool_call")
+        if call["function"]["name"] not in tools:
+            raise RuntimeFailure("unknown_tool")
+        batch.add(ident)
+    seen.update(batch)
+    messages = [{"role": "assistant", "content": response.content, "tool_calls": list(calls)}]
+    for call in calls:
+        if cancelled():
+            raise RuntimeFailure("cancelled")
+        fn = call["function"]
+        result = tools[fn["name"]].read(json.loads(fn["arguments"]))
+        content = json.dumps(result, ensure_ascii=False, allow_nan=False)
+        if len(content.encode()) > 16384:
+            raise RuntimeFailure("tool_result_too_large")
+        messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+    return messages
+
+
 def complete_with_tools(
     client: LMStudioClient,
     messages: list[dict],
@@ -57,29 +83,10 @@ def complete_with_tools(
         if cancelled():
             raise RuntimeFailure("cancelled")
         responses.append(response)
-        assistant = {"role": "assistant", "content": response.content}
         if not response.tool_calls:
-            transcript.append(assistant)
+            transcript.append({"role": "assistant", "content": response.content})
             return ToolConversation(response, tuple(transcript), tuple(responses))
-        if round_index == max_rounds or len(seen) + len(response.tool_calls) > max_calls:
+        if round_index == max_rounds:
             raise RuntimeFailure("tool_limit")
-
-        # Validate the entire batch before dispatch.
-        for call in response.tool_calls:
-            if call["id"] in seen:
-                raise RuntimeFailure("duplicate_tool_call")
-            if call["function"]["name"] not in tools:
-                raise RuntimeFailure("unknown_tool")
-            seen.add(call["id"])
-        assistant["tool_calls"] = list(response.tool_calls)
-        transcript.append(assistant)
-        for call in response.tool_calls:
-            if cancelled():
-                raise RuntimeFailure("cancelled")
-            fn = call["function"]
-            result = tools[fn["name"]].read(json.loads(fn["arguments"]))
-            content = json.dumps(result, ensure_ascii=False, allow_nan=False)
-            if len(content.encode()) > 16384:
-                raise RuntimeFailure("tool_result_too_large")
-            transcript.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+        transcript.extend(tool_messages(response, tools, seen, max_calls, cancelled=cancelled))
     raise RuntimeFailure("tool_limit")

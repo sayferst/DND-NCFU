@@ -4,7 +4,11 @@ import hashlib
 import json
 from dataclasses import asdict
 
-from rpg_vkr.domain.interactions import WorldPlan, apply_plan
+from rpg_vkr.domain.interactions import apply_plan
+
+
+def legacy_spatial_fields(pairs):
+    return {k: v for k, v in pairs if v is not None or k not in {"spatial", "split_route"}}
 
 
 def receipt(session):
@@ -16,7 +20,9 @@ def receipt(session):
 
         return deepcopy(turn.gameplay["receipt"])
     index = len(session.turns)
-    raw = json.dumps(asdict(turn), ensure_ascii=False, sort_keys=True)
+    raw = json.dumps(
+        asdict(turn, dict_factory=legacy_spatial_fields), ensure_ascii=False, sort_keys=True
+    )
     id = hashlib.sha256((session.campaign.world_id + str(index) + raw).encode()).hexdigest()
     steps = []
     if turn.interaction:
@@ -28,11 +34,9 @@ def receipt(session):
                 if record.before.version != "interactive-world-4":
                     status = "failed"
                 elif not stopped:
-                    prefix = record.plan.steps[: i + 1]
-                    visited = {s.target for s in prefix if s.op == "move"}
                     _, risky, _, _ = apply_plan(
                         record.before,
-                        WorldPlan(prefix, tuple(p for p in record.plan.places if p.id in visited)),
+                        record.plan.prefix(i + 1),
                         turn_index=index,
                     )
                     if risky:

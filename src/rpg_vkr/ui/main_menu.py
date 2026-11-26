@@ -156,6 +156,16 @@ class MainMenu(QWidget):
 
 
 def continue_adventure(window):
+    account = getattr(window, "account_access", None)
+    if account is not None and not account.lease:
+        if window.campaign_choice.count():
+            from rpg_vkr.ui.adventure_panel import recover
+
+            window.campaign_choice.setCurrentIndex(0)
+            recover(window)
+        else:
+            window.open_section("Сохранения")
+        return
     session = window._session
     if session.progress.enabled or session.turns or session.generated_world:
         window.resume_session()

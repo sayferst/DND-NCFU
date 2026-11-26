@@ -35,7 +35,7 @@ def catalog_tools(path):
         ):
             raise RuntimeFailure("invalid_tool_arguments")
         try:
-            with closing(Library(sqlite3.connect(uri, uri=True))) as library:
+            with closing(Library(sqlite3.connect(uri, uri=True, timeout=0.15))) as library:
                 # One snapshot for search results and their revisions.
                 library.execute("BEGIN")
                 try:
@@ -69,7 +69,7 @@ def catalog_tools(path):
         ):
             raise RuntimeFailure("invalid_tool_arguments")
         try:
-            with closing(Library(sqlite3.connect(uri, uri=True))) as library:
+            with closing(Library(sqlite3.connect(uri, uri=True, timeout=0.15))) as library:
                 library.execute("BEGIN")
                 record = library.get(identifier, revision)
                 result = card(library, record, revision)

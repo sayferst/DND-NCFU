@@ -161,6 +161,10 @@ class CopperTradeDialog(QDialog):
         self.execute.setEnabled(True)
 
     def submit(self):
+        from rpg_vkr.ui.navigation_policy import chat_only
+
+        if chat_only(self.window):
+            return
         if self.window._session is not self.session:
             self.close()
             return
