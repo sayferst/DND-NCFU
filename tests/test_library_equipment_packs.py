@@ -15,11 +15,7 @@ from rpg_vkr.world_library.model import equipment_records
 
 
 def add_source_packages(library):  # noqa: F811
-    rows = [
-        r
-        for r in equipment_records()
-        if "pack_v1" in r["attributes"]
-    ]
+    rows = [r for r in equipment_records() if "pack_v1" in r["attributes"]]
     library.import_records(rows)
     return next(r for r in rows if r["attributes"]["source_name"] == "Пули (10)")
 
