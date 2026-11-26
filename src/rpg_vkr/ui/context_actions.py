@@ -222,6 +222,8 @@ class TradeDialog(QDialog):
         )
 
     def submit(self):
+        if self.window.ai_provider.currentData() == "lmstudio":
+            return
         if self.window._session is not self.session:
             self.close()
             return

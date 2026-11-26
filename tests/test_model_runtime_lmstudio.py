@@ -1,11 +1,13 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
 from rpg_vkr.model_runtime import LMStudioClient, ModelConfig, RuntimeFailure
 from rpg_vkr.model_runtime.lmstudio import build_payload, parse_completion
+from rpg_vkr.model_runtime.tools import ReadTool, complete_with_tools
 
 
 @pytest.mark.parametrize(
@@ -63,6 +65,35 @@ def test_tool_calls_not_executed():
     call["function"]["arguments"] = "[]"
     with pytest.raises(RuntimeFailure, match="invalid_tool_arguments"):
         parse_completion(completion("tool_calls", None, tool_calls=[call]))
+
+
+@pytest.mark.parametrize("name", ["lookup", "unknown"])
+def test_tool_exchange_links_receipt_and_rejects_unregistered_handlers(name):
+    call = {"id": "request-1", "type": "function", "function": {"name": name, "arguments": "{}"}}
+    responses = iter(
+        [
+            parse_completion(completion("tool_calls", None, tool_calls=[call])),
+            parse_completion(completion()),
+        ]
+    )
+    client = SimpleNamespace(complete=lambda messages, **options: next(responses))
+    reads = []
+    tool = ReadTool("Lookup", {"type": "object"}, lambda args: reads.append(args) or {"ok": True})
+    messages = [{"role": "user", "content": "lookup"}]
+    if name == "unknown":
+        with pytest.raises(RuntimeFailure, match="unknown_tool"):
+            complete_with_tools(client, messages, {"lookup": tool}, max_tokens=100)
+        assert not reads
+    else:
+        run = complete_with_tools(client, messages, {"lookup": tool}, max_tokens=100)
+        assert reads == [{}]
+        assert run.transcript[2] == {
+            "role": "tool",
+            "tool_call_id": "request-1",
+            "content": '{"ok": true}',
+        }
+        assert run.final.content == "ok"
+    assert len(messages) == 1
 
 
 def test_loopback_http_roundtrip():

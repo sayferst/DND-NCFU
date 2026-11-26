@@ -19,7 +19,7 @@ def cloud_ready(window):
             and tester_token(window)
         )
     return (
-        window.ai_provider.currentData() != "local"
+        window.ai_provider.currentData() not in {"local", "lmstudio"}
         and window.enable_local_narrator.isChecked()
         and window.ai_chat.isChecked()
         and window.cloud_allowed.isChecked()
@@ -40,6 +40,12 @@ def cloud_ready(window):
 def local_ready(window):
     if getattr(getattr(window, "release_profile", None), "mode", "") == "tester":
         return False
+    if window.ai_provider.currentData() == "lmstudio":
+        return (
+            window.enable_local_narrator.isChecked()
+            and window.ai_chat.isChecked()
+            and window.local_model.currentText() in window.ollama.lmstudio_contexts
+        )
     return (
         (window._session.gameplay or {}).get("free_action_policy") == 1
         and window.ai_provider.currentData() == "local"
@@ -52,9 +58,15 @@ def local_ready(window):
 def require_cloud(window):
     if window._legacy_controls or cloud_ready(window) or local_ready(window):
         return True
-    window.narrator_status.setText(NOTICE)
-    window.statusBar().showMessage(NOTICE)
-    QMessageBox.information(window, "Нужен онлайн-мастер", NOTICE)
+    local = window.ai_provider.currentData() == "lmstudio"
+    message = (
+        "Запустите сервер LM Studio, загрузите модель и обновите список моделей в настройках."
+        if local
+        else NOTICE
+    )
+    window.narrator_status.setText(message)
+    window.statusBar().showMessage(message)
+    QMessageBox.information(window, "Мастер недоступен", message)
     return False
 
 

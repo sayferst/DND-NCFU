@@ -185,9 +185,16 @@ def refresh_connection_layout(window):
 
     provider = window.ai_provider.currentData()
     router = provider == "routerai"
-    local = provider == "local"
+    lmstudio = provider == "lmstudio"
+    local = provider in {"local", "lmstudio"}
+    from rpg_vkr.model_runtime.lmstudio import DEFAULT_ENDPOINT
+
     window.connection_endpoint.setText(
-        "http://127.0.0.1:11434" if local else ENDPOINTS.get(provider, "")
+        DEFAULT_ENDPOINT
+        if lmstudio
+        else "http://127.0.0.1:11434"
+        if local
+        else ENDPOINTS.get(provider, "")
     )
     window.model_search.setVisible(router)
     window.local_connection_box.setVisible(local)
@@ -201,9 +208,23 @@ def refresh_connection_layout(window):
         if router
         else "Применить облачное подключение"
     )
-    if local:
+    window.select_faun_button.setVisible(provider == "local")
+    window.return_deepseek_button.setVisible(provider == "local")
+    if lmstudio:
+        window.local_connection_box.setTitle("Локальный мастер · LM Studio")
+        selected = window.local_model.currentText()
+        context = window.ollama.lmstudio_contexts.get(selected)
+        status = (
+            f"{selected} · загруженный контекст {context} токенов."
+            if context
+            else "Загрузите модель в LM Studio и обновите список."
+        )
+        window.local_connection_status.setText(status)
+        window.connection_status.setText(status)
+    elif local:
         from rpg_vkr.narrative.local_models import FAUN_MODEL
 
+        window.local_connection_box.setTitle("Локальный мастер: MN-12B-Faun-RP-RU / Ollama")
         installed = any(m.casefold() == FAUN_MODEL.casefold() for m in window.ollama.models)
         window.select_faun_button.setEnabled(installed)
         reachable = getattr(window, "_local_provider_reachable", False)

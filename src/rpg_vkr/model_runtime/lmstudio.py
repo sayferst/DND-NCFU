@@ -23,6 +23,7 @@ PROFILE_LIMITS = MappingProxyType(
     }
 )
 MAX_BYTES = 4 * 1024 * 1024
+DEFAULT_ENDPOINT = "http://127.0.0.1:1234/v1"
 
 
 class RuntimeFailure(ValueError):
@@ -34,7 +35,7 @@ class RuntimeFailure(ValueError):
 @dataclass(frozen=True)
 class ModelConfig:
     model: str = "gemma-4-12b-it-qat"
-    endpoint: str = "http://127.0.0.1:1234/v1"
+    endpoint: str = DEFAULT_ENDPOINT
     context_target: int = 65536
     reserve: int = 2048
     timeout: int = 1800
@@ -102,7 +103,7 @@ def build_payload(config, messages, *, max_tokens, temperature=0.6, tools=None):
     if (
         type(max_tokens) is not int
         or max_tokens <= 0
-        or max_tokens + config.reserve >= config.context_target
+        or max_tokens + config.reserve > config.context_target
     ):
         raise RuntimeFailure("invalid_output_limit")
     if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
@@ -181,6 +182,36 @@ def parse_completion(data, elapsed_seconds=0.0):
     )
 
 
+def loaded_models(data):
+    """Return instance IDs and their loaded context windows from the native API."""
+    if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+        raise RuntimeFailure("invalid_models")
+    loaded = {}
+    for model in data["models"]:
+        if not isinstance(model, dict):
+            raise RuntimeFailure("invalid_models")
+        if model.get("type") != "llm":
+            continue
+        instances = model.get("loaded_instances")
+        if not isinstance(instances, list):
+            raise RuntimeFailure("invalid_models")
+        for instance in instances:
+            if not isinstance(instance, dict) or not isinstance(instance.get("config"), dict):
+                raise RuntimeFailure("invalid_models")
+            name = instance.get("id")
+            context = instance["config"].get("context_length")
+            if (
+                not isinstance(name, str)
+                or not 1 <= len(name) <= 256
+                or name in loaded
+                or type(context) is not int
+                or context <= 0
+            ):
+                raise RuntimeFailure("invalid_models")
+            loaded[name] = context
+    return loaded
+
+
 class LMStudioClient:
     """Blocking diagnostic transport. GUI integration must run outside Qt's UI thread."""
 
@@ -202,7 +233,7 @@ class LMStudioClient:
                 raise RuntimeFailure("request_too_large")
             conn.request(
                 "GET" if body is None else "POST",
-                "/v1/" + path,
+                path,
                 body=body,
                 headers={"Content-Type": "application/json"},
             )
@@ -226,7 +257,7 @@ class LMStudioClient:
         return data
 
     def list_models(self):
-        data = self._request("models")
+        data = self._request("/v1/models")
         entries = data.get("data")
         if not isinstance(entries, list):
             raise RuntimeFailure("invalid_models")
@@ -238,10 +269,13 @@ class LMStudioClient:
         # Discovery is not a proof that a model supports chat or is loaded.
         return tuple(dict.fromkeys(models))
 
+    def loaded_models(self):
+        return loaded_models(self._request("/api/v1/models"))
+
     def complete(self, messages, *, max_tokens, temperature=0.6, tools=None):
         payload = build_payload(
             self.config, messages, max_tokens=max_tokens, temperature=temperature, tools=tools
         )
         started = time.monotonic()
-        data = self._request("chat/completions", payload)
+        data = self._request("/v1/chat/completions", payload)
         return parse_completion(data, time.monotonic() - started)

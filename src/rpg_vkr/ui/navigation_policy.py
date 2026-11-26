@@ -8,6 +8,8 @@ TECHNICAL = {"Мастер", "Рассказчик", "Художник", "Раз
 def allowed(window, target):
     if window._legacy_controls:
         return True
+    if target in {"Фотоальбом", "Художник"} and window.ai_provider.currentData() == "lmstudio":
+        return False
     context = getattr(window, "_navigation_context", "Главное меню")
     if target in GAME:
         return bool(window._session.generated_world) and (

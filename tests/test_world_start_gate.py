@@ -7,8 +7,9 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog
-from test_adventure import hero, world_value
+from test_adventure import hero, started, world_value
 from test_local_narrator import wait_for
 from test_routerai import configure, router_server
 
@@ -16,6 +17,7 @@ from rpg_vkr.storage.slots import SaveSlots
 from rpg_vkr.ui.adventure_panel import begin_world
 from rpg_vkr.ui.creation_dialog import CreationDialog
 from rpg_vkr.ui.main_window import MainWindow
+from rpg_vkr.ui.navigation_policy import allowed
 from rpg_vkr.visuals.context import scene_target
 
 
@@ -60,6 +62,52 @@ def test_generation_cannot_be_cancelled_by_chat_or_repeated_start(modern, monkey
         assert modern._session.generated_world and not modern._session.turns
         assert modern.action_input.text() == "начать"
         assert len([r for r in records if r["method"] == "POST"]) == 1
+
+
+def test_lmstudio_hero_draft_is_independent_and_images_are_disabled(modern, monkeypatch):
+    def create(dialog):
+        dialog.name_input.setText("Рада")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(CreationDialog, "exec", create)
+    modern.ai_provider.setCurrentIndex(modern.ai_provider.findData("lmstudio"))
+    modern.new_character()
+    assert not modern.ollama.busy
+    assert not modern._session.generated_world
+    assert modern.screen_stack.currentWidget() is modern.world_creation_screen
+    assert modern.world_creation_screen.create_button.isEnabled()
+    assert modern.scene_image_button.isHidden()
+    assert not allowed(modern, "Фотоальбом")
+    assert modern.visuals.request(None) is False
+
+
+def test_lmstudio_campaign_panels_restore_layout_without_changing_world(modern):
+    modern._session = started()
+    modern._refresh_character()
+    before = modern._session.to_dict()
+    modern.ai_provider.setCurrentIndex(modern.ai_provider.findData("lmstudio"))
+    modern.open_section("Приключение")
+    docks = modern.campaign_docks
+    hero_dock, scene_dock = docks.panels
+    assert docks.active and not modern.journal.isHidden()
+    assert hero_dock.widget().isReadOnly() and scene_dock.widget().isReadOnly()
+    assert "Пристань туманов" in scene_dock.widget().toPlainText()
+    assert "янтарная птица" not in scene_dock.widget().toPlainText()
+    modern.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, hero_dock)
+    scene_dock.hide()
+    docks.lock.setChecked(True)
+    modern.open_section("Главное меню")
+    assert not docks.active and all(dock.isHidden() for dock in docks.panels)
+    docks.save()
+    docks.state.clear()
+    docks.load()
+    modern.open_section("Приключение")
+    assert modern.dockWidgetArea(hero_dock) == Qt.DockWidgetArea.RightDockWidgetArea
+    assert scene_dock.isHidden() and docks.lock.isChecked()
+    docks.reset()
+    assert modern.dockWidgetArea(hero_dock) == Qt.DockWidgetArea.LeftDockWidgetArea
+    assert not scene_dock.isHidden() and not docks.lock.isChecked()
+    assert modern._session.to_dict() == before
 
 
 def test_invalid_world_has_visible_error_and_can_retry_same_hero(modern, monkeypatch, qt_app):

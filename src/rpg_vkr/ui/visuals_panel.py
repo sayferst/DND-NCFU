@@ -283,6 +283,9 @@ class VisualController(QObject):
             self.status(str(error))
 
     def request(self, target, *, regenerate=False):
+        if self.window.ai_provider.currentData() == "lmstudio":
+            self.status("В режиме LM Studio генерация изображений отключена.")
+            return False
         cached = self.registry.latest_for(target.campaign, target.entity)
         if not cached:
             shared = self.registry.versions(target.campaign, target.subject)
@@ -530,6 +533,17 @@ class VisualController(QObject):
         self.queue.clear()
         if not self.worker.busy:
             self.lock.unlock()
+
+
+def sync_visual_mode(window):
+    enabled = window.ai_provider.currentData() != "lmstudio"
+    if not enabled:
+        window.visuals.cancel()
+    window.scene_image_button.setVisible(enabled)
+    for index in range(window.tabs.count()):
+        if window.tabs.tabText(index) == "Главное меню":
+            window.tabs.widget(index).menu_actions["Фотоальбом"].setVisible(enabled)
+            break
 
 
 def install_visuals(window):

@@ -72,6 +72,7 @@ def install_narrator_panels(window):
     window.ai_provider.addItem("Облако: RouterAI · тарифы в рублях", "routerai")
     if not window._legacy_controls:
         window.ai_provider.addItem("Локально: Ollama · Faun · без оплаты API", "local")
+        window.ai_provider.addItem("Локально: LM Studio", "lmstudio")
     page.addWidget(window.ai_provider)
     window.cloud_model = QLineEdit()
     window.cloud_model.setPlaceholderText("Идентификатор модели API (указывается у провайдера)")
@@ -210,7 +211,7 @@ def provider_changed(window):
         if hasattr(window, "show_api_key"):
             window.show_api_key.setChecked(False)
     window._previous_ai_provider = provider
-    cloud = window.ai_provider.currentData() != "local"
+    cloud = provider not in {"local", "lmstudio"}
     for widget in (window.cloud_model, window.cloud_key, window.cloud_allowed, window.cloud_notice):
         widget.setVisible(cloud)
     window.cloud_free_only.setVisible(window.ai_provider.currentData() == "openrouter")
@@ -242,11 +243,8 @@ def provider_changed(window):
         window.cloud_model.setText("openrouter/free")
     window.director_mode.setEnabled(not cloud)
     if cloud:
-        window._local_models = (
-            tuple(window.ollama.models)
-            if not window.ollama.cloud
-            else getattr(window, "_local_models", ())
-        )
+        if not window.ollama.cloud and not window.ollama.lmstudio_endpoint:
+            window._local_models = tuple(window.ollama.models)
         window.director_mode.setChecked(True)
         window.find_models_button.setText("Применить настройки облачного API")
         window.local_model.clear()
@@ -254,15 +252,25 @@ def provider_changed(window):
         window.ollama.use_local()
     else:
         window.local_model.show()
-        window.ollama.use_local()
         window.find_models_button.setText("Найти установленные модели")
         window.local_model.clear()
-        window.local_model.addItems(list(getattr(window, "_local_models", ())))
-        window.ollama.models = tuple(getattr(window, "_local_models", ()))
+        if provider == "lmstudio":
+            window.ollama.use_lmstudio()
+            models = tuple(window.ollama.lmstudio_contexts)
+            window.world_agent.setChecked(True)
+        else:
+            window.ollama.use_local()
+            models = tuple(getattr(window, "_local_models", ()))
+        window.ollama.models = models
+        window.local_model.addItems(models)
 
     from rpg_vkr.ui.connection_panel import refresh_connection_layout
 
     refresh_connection_layout(window)
+    if hasattr(window, "scene_image_button") and hasattr(window, "photo_album"):
+        from rpg_vkr.ui.visuals_panel import sync_visual_mode
+
+        sync_visual_mode(window)
 
 
 def cancel_if_busy(window):
@@ -334,6 +342,9 @@ def prepare_model(window):
     if window.ai_provider.currentData() == "local":
         window.ollama.use_local()
         return bool(window.local_model.currentText())
+    if window.ai_provider.currentData() == "lmstudio":
+        window.ollama.use_lmstudio()
+        return window.local_model.currentText() in window.ollama.lmstudio_contexts
     import os
 
     from rpg_vkr.narrative.cloud import CloudProfile
@@ -372,8 +383,12 @@ def prepare_model(window):
 
 
 def find_models(window):
-    if window.ai_provider.currentData() == "local":
+    provider = window.ai_provider.currentData()
+    if provider in {"local", "lmstudio"}:
         window._local_provider_reachable = False
+        if provider == "lmstudio":
+            window.ollama.use_lmstudio()
+            window.ollama.lmstudio_contexts.clear()
         window.ollama.models = ()
         window.ollama.list_models()
         refresh_narrator_panels(window)
@@ -394,7 +409,7 @@ def change_mode(window, enabled):
         window.narrator_status.setText(
             (
                 "Локальный мастер выбран. Обновите список и выберите установленную модель."
-                if window.ai_provider.currentData() == "local"
+                if window.ai_provider.currentData() in {"local", "lmstudio"}
                 else "Облачный мастер выбран. Проверьте модель, ключ и разрешение отправки сцены."
             )
             if enabled
@@ -448,6 +463,7 @@ def failed(window, message):
         return
     if (
         window._chat_text
+        and window.ai_provider.currentData() != "lmstudio"
         and window._profile_intent is None
         and window._narrating_session is window._session
         and window._narrating_index == len(window._session.turns)
@@ -492,7 +508,8 @@ def failed(window, message):
 
 def models_ready(window, models):
     window._local_provider_reachable = True
-    window._local_models = tuple(models)
+    if window.ai_provider.currentData() != "lmstudio":
+        window._local_models = tuple(models)
     previous = window.local_model.currentText()
     window.local_model.clear()
     window.local_model.addItems(list(models))
@@ -502,7 +519,7 @@ def models_ready(window, models):
     window.narrator_status.setText(
         f"Локальных моделей найдено: {len(models)}. Выберите модель и запросите рассказ."
         if models
-        else "Локальных моделей нет. Облачный API настраивается отдельно."
+        else "Загрузите локальную модель и обновите список."
     )
     refresh_narrator_panels(window)
     from rpg_vkr.ui.connection_panel import refresh_connection_layout
@@ -818,7 +835,7 @@ def request_local_actions(window, text):
 
 def world_agent_enabled(window):
     return (
-        window.world_agent.isChecked()
+        (window.world_agent.isChecked() or window.ai_provider.currentData() == "lmstudio")
         and window.enable_local_narrator.isChecked()
         and window.ai_chat.isChecked()
         and (window.ai_provider.currentData() == "routerai" or not window._legacy_controls)

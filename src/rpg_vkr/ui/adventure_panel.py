@@ -476,12 +476,12 @@ def world_start_message(window):
         )
     if not session.progress.enabled:
         return "Создайте героя через «Новую легенду»: мастер создаст для него мир."
-    from rpg_vkr.ui.cloud_gate import cloud_ready
+    from rpg_vkr.ui.cloud_gate import cloud_ready, local_ready
 
     return (
         "Герой создан. Нажмите «Создать новый мир» на экране новой легенды."
-        if hasattr(window, "ollama") and cloud_ready(window)
-        else "Герой сохранён. Настройте облачного мастера и повторите создание мира."
+        if hasattr(window, "ollama") and (cloud_ready(window) or local_ready(window))
+        else "Герой сохранён. Настройте подключение мастера и повторите создание мира."
     )
 
 

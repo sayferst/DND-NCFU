@@ -21,7 +21,7 @@ class ConnectionPreferences:
     consent: bool = False
 
     def __post_init__(self):
-        if self.provider not in {"local", "routerai", "openrouter", "openai"}:
+        if self.provider not in {"local", "lmstudio", "routerai", "openrouter", "openai"}:
             raise ValueError("Unknown provider preference")
         if (
             not isinstance(self.model, str)

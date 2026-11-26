@@ -290,6 +290,9 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             self.tabs.addTab(self.photo_album, "Фотоальбом")
             if hasattr(self, "visuals"):
                 self.visuals.changed.connect(self.photo_album.refresh)
+                from rpg_vkr.ui.visuals_panel import sync_visual_mode
+
+                sync_visual_mode(self)
             from rpg_vkr.ui.section_tabs import install_section_tabs
 
             install_section_tabs(self)
@@ -491,6 +494,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
 
             refresh_diary(self)
             refresh_context(self)
+        if hasattr(self, "campaign_docks"):
+            self.campaign_docks.refresh()
 
     def _persist_campaign(self):
         if not self._campaign_repository:
@@ -520,6 +525,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             return {}
 
     def _run_command(self, command: str) -> None:
+        if self.ai_provider.currentData() == "lmstudio":
+            return
         draft = self.action_input.text()
         self.action_input.setText(command)
         self.submit_action(use_ai=False, origin="quick")
@@ -528,7 +535,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
     def new_character(self) -> None:
         from rpg_vkr.ui.cloud_gate import require_cloud
 
-        if not require_cloud(self):
+        lmstudio = self.ai_provider.currentData() == "lmstudio"
+        if not lmstudio and not require_cloud(self):
             return
         dialog = CreationDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -556,7 +564,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             self.show_world_creation()
             from rpg_vkr.ui.adventure_panel import begin_world
 
-            begin_world(self)
+            if not lmstudio:
+                begin_world(self)
         elif self.enable_local_narrator.isChecked():
             from rpg_vkr.ui.adventure_panel import begin_world
 
@@ -566,6 +575,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         if not hasattr(self, "world_creation_screen"):
             return
         self.screen_stack.setCurrentWidget(self.world_creation_screen)
+        if hasattr(self, "campaign_docks"):
+            self.campaign_docks.sync(False)
         self.menuBar().hide()
         self.statusBar().hide()
         if self.world_creation_screen.state in {"ready", "error"}:
@@ -792,6 +803,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             return
         if hasattr(self, "visuals"):
             self.visuals.close()
+        if hasattr(self, "campaign_docks"):
+            self.campaign_docks.save()
         if hasattr(self, "motion"):
             self.motion.stop()
             for glow in self.button_glows:
@@ -811,13 +824,17 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         action = self.action_input.text().strip()
         if not action:
             return
+        from rpg_vkr.ui.cloud_gate import require_cloud, require_world
+
+        if self.ai_provider.currentData() == "lmstudio":
+            if not self.ollama.busy and require_cloud(self) and require_world(self):
+                request_chat(self, action)
+            return
         if not self._legacy_controls:
             from rpg_vkr.ui.visual_commands import handle_visual_text
 
             if handle_visual_text(self, action):
                 return
-        from rpg_vkr.ui.cloud_gate import require_cloud, require_world
-
         if (self._session.gameplay or {}).get("free_action_policy") == 1:
             from rpg_vkr.domain.free_actions import interpret
 

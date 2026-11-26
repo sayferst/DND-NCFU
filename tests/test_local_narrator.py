@@ -57,6 +57,32 @@ def local_server(*, mode="ok", delay=0, delay_path="/api/chat"):
                 payload = json.dumps({"version": "local-test"}).encode()
             elif self.path == "/api/tags":
                 payload = json.dumps(LOCAL_MODELS).encode()
+            elif self.path == "/api/v1/models":
+                payload = json.dumps(
+                    {
+                        "models": [
+                            {
+                                "type": "llm",
+                                "loaded_instances": [
+                                    {"id": "lm-test", "config": {"context_length": 32768}}
+                                ],
+                            },
+                            {"type": "llm", "loaded_instances": []},
+                        ]
+                    }
+                ).encode()
+            elif self.path == "/v1/chat/completions":
+                payload = json.dumps(
+                    {
+                        "model": "lm-test",
+                        "choices": [
+                            {
+                                "finish_reason": "length" if mode == "truncated" else "stop",
+                                "message": {"content": json.dumps({"narration": TEXT})},
+                            }
+                        ],
+                    }
+                ).encode()
             elif self.path == "/api/generate":
                 payload = json.dumps({"done": True, "done_reason": "unload"}).encode()
             elif mode == "large":
@@ -268,6 +294,25 @@ def local_server(*, mode="ok", delay=0, delay_path="/api/chat"):
         server.shutdown()
         server.server_close()
         thread.join(timeout=1)
+
+
+@pytest.mark.parametrize("mode", ["ok", "truncated"])
+def test_lmstudio_qt_transport_uses_loaded_instance_and_rejects_truncation(qt_app, mode):
+    with local_server(mode=mode) as (base_url, requests):
+        client = OllamaClient()
+        client.use_lmstudio(base_url + "/v1")
+        client.list_models()
+        wait_for(qt_app, lambda: not client.busy)
+        assert client.models == ("lm-test",)
+        assert client.lmstudio_contexts == {"lm-test": 32768}
+        notes, failures = [], []
+        client.narration_ready.connect(notes.append)
+        client.failed.connect(failures.append)
+        client.narrate(build_frame(Session(seed=42)), "lm-test")
+        wait_for(qt_app, lambda: bool(notes or failures))
+        assert [path for path, _ in requests] == ["/api/v1/models", "/v1/chat/completions"]
+        assert "max_tokens" in requests[1][1] and "options" not in requests[1][1]
+        assert (bool(notes), bool(failures)) == (mode == "ok", mode != "ok")
 
 
 def test_local_only_models_exclude_cloud_remote_and_empty_refs():

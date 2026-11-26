@@ -474,7 +474,7 @@ def refresh_market(window):
 
 
 def run(window, command, args):
-    if window.ollama.busy:
+    if window.ollama.busy or window.ai_provider.currentData() == "lmstudio":
         return
     if any(v is None for v in args.values()):
         QMessageBox.information(

@@ -10,6 +10,13 @@ from PySide6.QtCore import QByteArray, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
 
 from rpg_vkr.domain.campaign import PROFILE_FIELDS, NPCProfile
+from rpg_vkr.model_runtime.lmstudio import (
+    DEFAULT_ENDPOINT,
+    ModelConfig,
+    build_payload,
+    loaded_models,
+    parse_completion,
+)
 from rpg_vkr.narrative.intent import intent_schema, parse_interpretation
 from rpg_vkr.narrative.limits import (
     MAX_RESPONSE_BYTES,
@@ -210,6 +217,8 @@ class OllamaClient(QObject):
         self._dialogue = None
         self._clarify = False
         self.cloud = None
+        self.lmstudio_endpoint = ""
+        self.lmstudio_contexts = {}
         from rpg_vkr.narrative.routerai import RouterAIClient
 
         self._routerai_guard = RouterAIClient(self)
@@ -291,13 +300,20 @@ class OllamaClient(QObject):
             self.busy_changed.emit(False)
 
     def configure_cloud(self, profile):
+        self.lmstudio_endpoint = ""
         self.cloud = profile
         self.manager.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.DefaultProxy))
         self.models = (profile.model,)
 
     def use_local(self):
+        self.lmstudio_endpoint = ""
         self.cloud = None
         self.manager.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
+
+    def use_lmstudio(self, endpoint=DEFAULT_ENDPOINT):
+        config = ModelConfig(endpoint=endpoint)
+        self.use_local()
+        self.lmstudio_endpoint = config.endpoint.rstrip("/")
 
     def list_models(self):
         self._start("/api/tags", "models")
@@ -972,7 +988,7 @@ class OllamaClient(QObject):
             self.failed.emit(message)
 
     def _send(self, path, kind, payload=None):
-        if payload is not None and not self.cloud:
+        if payload is not None and not self.cloud and not self.lmstudio_endpoint:
             if "mn-12b-faun-rp-ru" in payload.get("model", "").casefold():
                 payload = dict(payload)
                 payload.pop("think", None)
@@ -1006,6 +1022,27 @@ class OllamaClient(QObject):
                 # A restored RouterAI profile can have no catalog metadata yet.
                 # Genesis must still request its limit instead of the API default.
                 payload["max_tokens"] = output_limit
+        url = self.cloud.endpoint if self.cloud else self.base_url + path
+        if self.lmstudio_endpoint:
+            if payload is None:
+                url = self.lmstudio_endpoint.removesuffix("/v1") + "/api/v1/models"
+            else:
+                selected = payload["model"]
+                context = self.lmstudio_contexts.get(selected, 0)
+                if context <= 2049:
+                    self.failed.emit("Загрузите модель в LM Studio и обновите список.")
+                    return
+                options = payload.get("options", {})
+                config = ModelConfig(
+                    model=selected, endpoint=self.lmstudio_endpoint, context_target=context
+                )
+                payload = build_payload(
+                    config,
+                    payload["messages"],
+                    max_tokens=min(options.get("num_predict", 650), context - 2049),
+                    temperature=options.get("temperature", 0.6),
+                )
+                url = self.lmstudio_endpoint + "/chat/completions"
         if payload is not None:
             self.request_count += 1
             self._observing_request = {
@@ -1014,7 +1051,7 @@ class OllamaClient(QObject):
                 "started": time.monotonic(),
                 "model": self._model,
             }
-        request = QNetworkRequest(QUrl(self.cloud.endpoint if self.cloud else self.base_url + path))
+        request = QNetworkRequest(QUrl(url))
         if self.cloud:
             request.setRawHeader(
                 QByteArray(b"Authorization"), QByteArray(("Bearer " + self.cloud.key).encode())
@@ -1086,7 +1123,10 @@ class OllamaClient(QObject):
             )
         if self._reply is not None:
             self._reason = (
-                "Создание мира не завершилось вовремя. Герой сохранён; повторите создание мира."
+                "LM Studio не завершила запрос за отведённое время."
+                if self.lmstudio_endpoint
+                else "Создание мира не завершилось вовремя. "
+                "Герой сохранён; повторите создание мира."
                 if self._kind == "world_seed"
                 else "Ollama недоступна: поиск моделей не завершился за отведённое время. "
                 "Автономная игра продолжает работать."
@@ -1150,6 +1190,9 @@ class OllamaClient(QObject):
 
             self.last_failure = classify("HTTP " + str(status), stage=kind, status=status or 0)
             self._report(kind, model, raw, None, f"HTTP {status}; ошибка сети")
+            if self.lmstudio_endpoint:
+                self.failed.emit("LM Studio недоступна или отклонила запрос.")
+                return
             if self.cloud and self.cloud.provider == "gateway":
                 self.failed.emit(
                     "Допуск истёк или был отозван. Обратитесь к владельцу игры."
@@ -1193,7 +1236,19 @@ class OllamaClient(QObject):
         }[kind]
         try:
             data = json.loads(raw)
-            if self.cloud:
+            if self.lmstudio_endpoint and kind != "models":
+                completion = parse_completion(data)
+                if completion.model != model or completion.tool_calls:
+                    raise ValueError("LM Studio вернула другую модель или неожиданный инструмент.")
+                usage = completion.usage or {}
+                data = {
+                    "message": {"role": "assistant", "content": completion.content},
+                    "done": True,
+                    "prompt_eval_count": usage.get("prompt_tokens"),
+                    "eval_count": usage.get("completion_tokens"),
+                }
+                self.response_model = completion.model
+            elif self.cloud:
                 from rpg_vkr.narrative.cloud import normalize_completion
 
                 data = normalize_completion(data)
@@ -1207,7 +1262,11 @@ class OllamaClient(QObject):
             ):
                 raise ValueError("Ответ обрезан до завершения: достигнут лимит генерации")
             if kind == "models":
-                self.models = local_models(data)
+                if self.lmstudio_endpoint:
+                    self.lmstudio_contexts = loaded_models(data)
+                    self.models = tuple(self.lmstudio_contexts)
+                else:
+                    self.models = local_models(data)
                 self._report(kind, model, raw, data, "OK")
                 self.models_ready.emit(self.models)
             elif kind == "world_seed":

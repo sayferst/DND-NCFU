@@ -82,7 +82,12 @@ def install_flash_settings(window):
     window.ai_provider.currentIndexChanged.connect(lambda _: invalidate(window))
     window.cloud_allowed.toggled.connect(lambda allowed: None if allowed else invalidate(window))
     preferences = window._flash_preferences
-    if preferences.provider != "local":
+    if preferences.provider == "lmstudio" and not window._legacy_controls:
+        window.ai_provider.setCurrentIndex(window.ai_provider.findData("lmstudio"))
+        if preferences.model:
+            window.local_model.addItem(preferences.model)
+        window.enable_local_narrator.setChecked(preferences.enabled)
+    elif preferences.provider not in {"local", "lmstudio"}:
         window.ai_provider.setCurrentIndex(window.ai_provider.findData(preferences.provider))
         window.cloud_model.setText(preferences.model)
         window.cloud_allowed.setChecked(preferences.consent)
@@ -164,7 +169,7 @@ def save_preferences(window, enabled):
         preferences = ConnectionPreferences(
             window.ai_provider.currentData(),
             window.local_model.currentText().strip()
-            if window.ai_provider.currentData() == "local"
+            if window.ai_provider.currentData() in {"local", "lmstudio"}
             else window.cloud_model.text().strip(),
             enabled,
             window.cloud_allowed.isChecked(),
@@ -225,6 +230,9 @@ def save_last_key(window):
 
 def save_connection(window):
     if not save_preferences(window, window.enable_local_narrator.isChecked()):
+        return
+    if window.ai_provider.currentData() == "lmstudio":
+        connection_message(window, "Настройки LM Studio сохранены.")
         return
     stored = store_key_choice(window)
     connection_message(
@@ -435,7 +443,8 @@ def invalidate(window):
         cancel_connection(window)
     if was_active or window.flash_enabled.isChecked():
         window.enable_local_narrator.setChecked(False)
-        window.ollama.use_local()
+        if window.ai_provider.currentData() != "lmstudio":
+            window.ollama.use_local()
         set_checked(window, False)
         connection_message(window, "Не настроен · параметры изменены; подключите мастера повторно.")
         save_preferences(window, False)

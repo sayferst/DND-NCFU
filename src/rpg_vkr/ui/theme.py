@@ -129,6 +129,8 @@ def sync_chrome(window, index):
     ):
         window.menuBar().hide()
         window.statusBar().hide()
+        if hasattr(window, "campaign_docks"):
+            window.campaign_docks.sync(False)
         return
     menu = window.tabs.tabText(index) == "Главное меню"
     from rpg_vkr.ui.navigation_policy import GAME
@@ -146,6 +148,13 @@ def sync_chrome(window, index):
                 not account_profile or getattr(window, "_account_name", "") == "admin"
             )
     adventure = window.tabs.tabText(index) == "Приключение"
+    docked = playing and adventure and window.ai_provider.currentData() == "lmstudio"
+    if docked and not hasattr(window, "campaign_docks"):
+        from rpg_vkr.ui.campaign_docks import CampaignDocks
+
+        window.campaign_docks = CampaignDocks(window)
+    if hasattr(window, "campaign_docks"):
+        window.campaign_docks.sync(docked)
     compact = window.width() < 900
     for widget in (
         window.scene_title,
@@ -158,8 +167,8 @@ def sync_chrome(window, index):
         )
     window.mode_label.setVisible(playing and not compact)
     if not getattr(window, "_roll_dialog_open", False):
-        window.resolution_panel.setVisible(playing and adventure and not compact)
-    window.compact_rolls.setVisible(playing and adventure and compact)
+        window.resolution_panel.setVisible(playing and adventure and not compact and not docked)
+    window.compact_rolls.setVisible(playing and adventure and (compact or docked))
     window.chronicles_shortcut.setVisible(
         not hasattr(window, "section_tabs") and not menu and not compact
     )
