@@ -11,6 +11,8 @@ NOTICE = (
 
 
 def cloud_ready(window):
+    if window.ai_provider.currentData() == "lmstudio":
+        return False
     if getattr(getattr(window, "release_profile", None), "mode", "") == "tester":
         from rpg_vkr.deployment import tester_token
 
@@ -19,7 +21,7 @@ def cloud_ready(window):
             and tester_token(window)
         )
     return (
-        window.ai_provider.currentData() not in {"local", "lmstudio"}
+        window.ai_provider.currentData() != "local"
         and window.enable_local_narrator.isChecked()
         and window.ai_chat.isChecked()
         and window.cloud_allowed.isChecked()
@@ -56,9 +58,9 @@ def local_ready(window):
 
 
 def require_cloud(window):
-    if window._legacy_controls or cloud_ready(window) or local_ready(window):
-        return True
     local = window.ai_provider.currentData() == "lmstudio"
+    if (not local and (window._legacy_controls or cloud_ready(window))) or local_ready(window):
+        return True
     message = (
         "Запустите сервер LM Studio, загрузите модель и обновите список моделей в настройках."
         if local

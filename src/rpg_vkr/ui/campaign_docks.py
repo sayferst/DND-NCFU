@@ -56,7 +56,7 @@ class CampaignDocks:
             strict=True,
         ):
             self.window.addDockWidget(area, dock)
-            dock.show()
+            dock.setVisible(self.window.width() >= 900)
         self.window.resizeDocks(self.panels, [210, 230], Qt.Orientation.Horizontal)
         self.lock.setChecked(False)
         self.set_locked(False)

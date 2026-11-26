@@ -162,6 +162,7 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         self.journal.setAccessibleName("Журнал событий")
         self._render_journal()
         legend = QLabel("Цвета Мастера, героя и NPC настраиваются в настройках игрового журнала")
+        self.journal_legend = legend
         legend.setWordWrap(True)
         play_layout.addWidget(legend)
         play_layout.addWidget(self.journal, stretch=1)
@@ -209,6 +210,7 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         hint = QLabel(
             "Опишите действие своими словами. Мастер отвечает в журнале; расчёты показаны справа."
         )
+        self.journal_hint = hint
         hint.setWordWrap(True)
         play_layout.addWidget(hint)
 

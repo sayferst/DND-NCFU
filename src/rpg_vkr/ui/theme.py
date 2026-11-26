@@ -155,6 +155,8 @@ def sync_chrome(window, index):
         window.campaign_docks = CampaignDocks(window)
     if hasattr(window, "campaign_docks"):
         window.campaign_docks.sync(docked)
+    window.journal_legend.setVisible(not docked)
+    window.journal_hint.setVisible(not docked)
     compact = window.width() < 900
     for widget in (
         window.scene_title,

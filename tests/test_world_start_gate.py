@@ -15,8 +15,10 @@ from test_routerai import configure, router_server
 
 from rpg_vkr.storage.slots import SaveSlots
 from rpg_vkr.ui.adventure_panel import begin_world
+from rpg_vkr.ui.cloud_gate import local_ready
 from rpg_vkr.ui.creation_dialog import CreationDialog
 from rpg_vkr.ui.main_window import MainWindow
+from rpg_vkr.ui.narrator_panel import prepare_model
 from rpg_vkr.ui.navigation_policy import allowed
 from rpg_vkr.visuals.context import scene_target
 
@@ -81,6 +83,21 @@ def test_lmstudio_hero_draft_is_independent_and_images_are_disabled(modern, monk
     assert modern.visuals.request(None) is False
 
 
+def test_lmstudio_profile_does_not_switch_to_tester_gateway(modern, monkeypatch):
+    from types import SimpleNamespace
+
+    from rpg_vkr.ui import tester_connection
+
+    def unexpected_gateway(*args):
+        pytest.fail("LM Studio selected, but the legacy tester gateway was invoked")
+
+    monkeypatch.setattr(tester_connection, "configure", unexpected_gateway)
+    modern.ai_provider.setCurrentIndex(modern.ai_provider.findData("lmstudio"))
+    modern.release_profile = SimpleNamespace(mode="tester", account_login=False)
+    assert not local_ready(modern)
+    assert not prepare_model(modern)
+
+
 def test_lmstudio_campaign_panels_restore_layout_without_changing_world(modern):
     modern._session = started()
     modern._refresh_character()
@@ -108,6 +125,19 @@ def test_lmstudio_campaign_panels_restore_layout_without_changing_world(modern):
     assert modern.dockWidgetArea(hero_dock) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert not scene_dock.isHidden() and not docks.lock.isChecked()
     assert modern._session.to_dict() == before
+
+
+def test_lmstudio_compact_window_prioritizes_chronicle(modern):
+    modern._session = started()
+    modern._refresh_character()
+    modern.resize(640, 620)
+    modern.ai_provider.setCurrentIndex(modern.ai_provider.findData("lmstudio"))
+    modern.open_section("Приключение")
+    docks = modern.campaign_docks
+    assert docks.active and all(dock.isHidden() for dock in docks.panels)
+    docks.panels[0].toggleViewAction().trigger()
+    assert not docks.panels[0].isHidden()
+    assert not modern.action_input.isHidden()
 
 
 def test_invalid_world_has_visible_error_and_can_retry_same_hero(modern, monkeypatch, qt_app):

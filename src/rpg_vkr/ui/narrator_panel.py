@@ -335,16 +335,20 @@ def select_routerai_model(window, index):
 
 
 def prepare_model(window):
-    if getattr(getattr(window, "release_profile", None), "mode", "") == "tester":
+    provider = window.ai_provider.currentData()
+    tester = getattr(getattr(window, "release_profile", None), "mode", "") == "tester"
+    if provider == "lmstudio":
+        if tester:
+            return False
+        window.ollama.use_lmstudio()
+        return window.local_model.currentText() in window.ollama.lmstudio_contexts
+    if tester:
         from rpg_vkr.ui.tester_connection import configure
 
         return configure(window)
-    if window.ai_provider.currentData() == "local":
+    if provider == "local":
         window.ollama.use_local()
         return bool(window.local_model.currentText())
-    if window.ai_provider.currentData() == "lmstudio":
-        window.ollama.use_lmstudio()
-        return window.local_model.currentText() in window.ollama.lmstudio_contexts
     import os
 
     from rpg_vkr.narrative.cloud import CloudProfile
@@ -356,7 +360,6 @@ def prepare_model(window):
         )
         return False
     try:
-        provider = window.ai_provider.currentData()
         quote = (
             window._routerai_quotes.get(window.cloud_model.text().strip())
             if provider == "routerai"
