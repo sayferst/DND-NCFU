@@ -1,0 +1,156 @@
+"""V2 generation resumes from durable, validated components."""
+
+from copy import deepcopy
+
+import pytest
+from test_adventure import hero, world_value
+from test_local_narrator import wait_for
+from test_v2_account_access import running, service  # noqa: F401
+
+from rpg_vkr.domain.genesis import profile
+from rpg_vkr.storage.slots import SaveSlots
+from rpg_vkr.ui.adventure_panel import accept_world, begin_world
+from rpg_vkr.ui.main_window import MainWindow
+from rpg_vkr.ui.narrator_panel import cancel_narration
+from rpg_vkr.ui.v2_accounts import CampaignAccess
+
+
+def route(id, origin, destination):
+    return {
+        "id": id,
+        "origin": origin,
+        "destination": destination,
+        "distance_m": 900,
+        "bidirectional": True,
+    }
+
+
+def components():
+    world = world_value()
+    return {
+        2: {"title": world["title"], "laws": ["Магия редка."], "history": ["Союз распался."]},
+        3: {
+            "places": [
+                {"id": "land", "name": "Берег", "parent": "", "description": "Дюны."},
+                {"id": "hill", "name": "Холм", "parent": "land", "description": "Склоны."},
+            ],
+            "routes": [route("ridge", "land", "hill")],
+        },
+        4: {
+            "factions": [
+                {"id": "guild", "name": "Гильдия", "territory": "land", "goal": "Собрать флот."},
+                {"id": "court", "name": "Совет", "territory": "hill", "goal": "Открыть путь."},
+            ],
+            "relations": [{"source": "guild", "target": "court", "kind": "rivalry"}],
+        },
+        5: {
+            "economy": [
+                dict(
+                    territory=place,
+                    inhabitants="Рыбаки",
+                    livelihood="Ловля",
+                    resources=["Рыба"],
+                )
+                for place in ("land", "hill")
+            ]
+        },
+        6: {
+            "conflicts": [
+                {
+                    "id": "passage",
+                    "factions": ["guild", "court"],
+                    "territory": "land",
+                    "cause": "Спор о переправе.",
+                    "developments": ["Переговоры", "Закрытие причала"],
+                }
+            ],
+            "private_plot": world["private_plot"],
+            "hooks": world["hooks"],
+        },
+        7: {
+            "territory": "land",
+            "start": world["start"],
+            "places": world["places"],
+            "routes": [route("shore", "pier", "path")],
+        },
+        8: {key: world[key] for key in ("opening", "definitions", "entities")},
+    }
+
+
+def test_v2_resume_after_interruption_preserves_world_and_dice(
+    service, qt_app, tmp_path, monkeypatch
+):
+    accounts, _, admin, player = service
+    accounts.grant(admin, "player", 180, "test-genesis-grant", "testing")
+    draft = hero()
+    original_dice = draft.dice.checkpoint()
+    responses = components()
+    calls = []
+    monkeypatch.setattr("rpg_vkr.ui.narrator_panel.find_models", lambda *_: None)
+    monkeypatch.setattr(
+        "rpg_vkr.ui.cloud_gate.QMessageBox.information",
+        lambda *args: pytest.fail(args[-1]),
+    )
+
+    with running(accounts) as client:
+        client.token = player
+        window = MainWindow(session=draft, saves=SaveSlots(tmp_path / "saves"))
+        window.account_access = access = CampaignAccess(
+            window, client, tmp_path / "unused.dpapi", client.call("profile")
+        )
+        access.install()
+        window.ai_chat.setChecked(True)
+        window.local_model.clear()
+        window.local_model.addItem("gemma")
+        window.ollama.lmstudio_contexts = {"gemma": 32768}
+        repository = window._campaign_repository
+        campaign_id = repository.identity(draft)
+        repository.sync(draft)
+
+        def collect(model, step, previous, error=""):
+            assert model == "gemma" and len(previous) == step - 1
+            window.ollama.response_model = model
+            calls.append((step, error))
+
+        monkeypatch.setattr(window.ollama, "generate_world_stage", collect)
+        try:
+            begin_world(window)
+            assert calls == [(2, "")]
+            assert window.world_creation_screen.progress.value() == 1
+            accept_world(window, responses[2])
+            wait_for(qt_app, lambda: calls[-1][0] == 3)
+            broken = deepcopy(responses[3])
+            broken["places"][0]["parent"] = "hill"
+            accept_world(window, broken)
+            assert calls[-1][0] == 3 and calls[-1][1]
+            assert repository.generation_stages(draft) == [profile(draft), responses[2]]
+            accept_world(window, responses[3])
+            wait_for(qt_app, lambda: calls[-1][0] == 4)
+            cancel_narration(window)
+            assert not access.lease and not accounts.profile(player)["active"]
+            window._session = repository.load(campaign_id)
+            begin_world(window)
+            assert calls[-1] == (4, "")
+            assert window.world_creation_screen.progress.value() == 3
+            for step in range(4, 9):
+                assert calls[-1] == (step, "")
+                accept_world(window, responses[step])
+                wait_for(
+                    qt_app,
+                    lambda: window._session.generated_world or calls[-1][0] > step,
+                )
+
+            assert [step for step, _ in calls] == [2, 3, 3, 4, 4, 5, 6, 7, 8]
+            loaded = repository.load(campaign_id)
+            assert loaded.generated_world and loaded.dice.checkpoint() == original_dice
+            assert loaded.chronicle.seed.canon["stages"][4] == responses[6]
+            assert loaded.interactive_world.spatial.routes[0].id == "shore"
+            assert "world_canon" in repository.recall(loaded, "", private=True)
+            assert "world_canon" not in repository.recall(loaded, "")
+            assert "янтарная птица" not in window.journal.toPlainText()
+            assert repository.generation_stages(loaded) == []
+        finally:
+            access.leave()
+            window._dirty = False
+            window.close()
+            qt_app.processEvents()

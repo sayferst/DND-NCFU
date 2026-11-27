@@ -262,9 +262,11 @@ def retry_world(window):
     account = getattr(window, "account_access", None)
     if account is not None and not account.can_draft():
         return
-    if window._generating_session is session or not require_cloud(window):
+    if window._generating_session is session:
         return
     if session.turns and session.progress.enabled and not session.generated_world:
+        if not require_cloud(window):
+            return
         if not window._confirm(
             "В этой сессии мир не был создан. Сохранить её рабочую копию и начать новый мир "
             "с исходной анкетой этого героя? Описание и пожелания к миру сохранятся. "
@@ -309,6 +311,7 @@ def retry_world(window):
 
 
 def begin_world(window):
+    from rpg_vkr.domain.genesis import profile
     from rpg_vkr.ui.cloud_gate import require_cloud
     from rpg_vkr.ui.narrator_panel import cancel_narration, prepare_model
 
@@ -319,22 +322,31 @@ def begin_world(window):
         window.world_generation_status.setText("Создайте нового героя, чтобы начать новый мир.")
         return
     local = window.ai_provider.currentData() == "lmstudio"
+    account = getattr(window, "account_access", None)
+    repository = window._campaign_repository
+    stages = None
     seed = None
-    if local and window._campaign_repository:
+    if local and repository:
         try:
-            seed = window._campaign_repository.generation_seed(session)
-        except (OSError, ValueError, sqlite3.Error) as error:
+            seed = repository.generation_seed(session)
+            if seed is None and account is not None:
+                stages = repository.generation_stages(session)
+                if not stages:
+                    result = profile(session)
+                    repository.checkpoint_stage(session, 1, result)
+                    stages = [result]
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
             window.world_generation_status.setText(str(error))
             return
-    if seed is None and not require_cloud(window):
+    if seed is None and (stages is None or len(stages) < 8) and not require_cloud(window):
         return
     cancel_narration(window)
-    account = getattr(window, "account_access", None)
     if account is not None and not account.start(session):
         return
     window._generating_session = session
     window._world_generation_error = None
     window._world_seed_attempts = 0
+    window._world_stages = stages
     window.ollama.begin_turn()
     window._telemetry_session = session
     window._model_base_turn = 0
@@ -343,6 +355,9 @@ def begin_world(window):
     refresh_world_start(window)
     if seed is not None:
         finish_world(window, seed, "Кампания восстановлена из проверенной контрольной точки.")
+        return
+    if stages is not None and len(stages) == 8:
+        commit_staged_world(window)
         return
     if window.enable_local_narrator.isChecked() and prepare_model(window):
         request_world(window)
@@ -363,10 +378,24 @@ def begin_world(window):
 
 
 def request_world(window, error=""):
+    from rpg_vkr.domain.genesis import STAGES
     from rpg_vkr.narrative.context import build_frame
 
     session = window._session
     window._world_seed_attempts += 1
+    stages = getattr(window, "_world_stages", None)
+    if stages is not None:
+        step = len(stages) + 1
+        screen = window.world_creation_screen
+        screen.progress.setRange(0, len(STAGES))
+        screen.progress.setValue(step - 1)
+        screen.stage.setText(f"Этап {step} из {len(STAGES)} · {STAGES[step - 1]}")
+        window.world_generation_status.setText(screen.stage.text())
+        try:
+            window.ollama.generate_world_stage(window.local_model.currentText(), step, stages, error)
+        except (OSError, ValueError) as failure:
+            generation_failed(window, str(failure), retry=False)
+        return
     window.world_generation_status.setText("Мастер создаёт район и сюжетные зацепки…")
     if hasattr(window, "world_creation_screen"):
         window.world_creation_screen.stage.setText(
@@ -411,6 +440,9 @@ def request_world(window, error=""):
 def accept_world(window, value):
     if getattr(window, "_generating_session", None) is not window._session:
         return
+    if getattr(window, "_world_stages", None) is not None:
+        accept_world_stage(window, value)
+        return
     if hasattr(window, "world_creation_screen"):
         window.world_creation_screen.stage.setText("Проверяем созданный мир и его жителей…")
     try:
@@ -435,6 +467,64 @@ def accept_world(window, value):
     finish_world(
         window, seed, "Мир создан мастером. Сюжетный замысел сохранён отдельно от знаний героя."
     )
+
+
+def accept_world_stage(window, value):
+    from PySide6.QtCore import QTimer
+
+    from rpg_vkr.ui.v2_accounts import active
+
+    session = window._session
+    stages = window._world_stages
+    step = len(stages) + 1
+    if not active(window):
+        generation_failed(window, "Доступ к игровой сессии истёк.", retry=False)
+        return
+    if step == 8:
+        value = {
+            "model": window.ollama.response_model or window.local_model.currentText(),
+            "scene": value,
+        }
+    try:
+        window._campaign_repository.checkpoint_stage(session, step, value)
+    except (ValueError, TypeError, KeyError, RecursionError) as error:
+        if window._world_seed_attempts < 2:
+            request_world(window, str(error))
+        else:
+            generation_failed(window, f"Этап {step} не прошёл проверку.", retry=False)
+        return
+    except (OSError, sqlite3.Error):
+        generation_failed(window, f"Не удалось записать этап {step}.", retry=False)
+        return
+    stages.append(value)
+    window._world_seed_attempts = 0
+
+    def advance():
+        if window._generating_session is session and window._world_stages is stages:
+            if step == 8:
+                commit_staged_world(window)
+            else:
+                request_world(window)
+
+    QTimer.singleShot(0, window, advance)
+
+
+def commit_staged_world(window):
+    from rpg_vkr.domain.genesis import STAGES, assemble_seed
+
+    stages = window._world_stages
+    if len(stages) != 8:
+        raise ValueError("Не все этапы мира завершены.")
+    screen = window.world_creation_screen
+    screen.progress.setRange(0, len(STAGES))
+    screen.progress.setValue(len(stages))
+    screen.stage.setText(f"Этап 9 из {len(STAGES)} · {STAGES[-1]}")
+    try:
+        seed = assemble_seed(window._session, stages[:-1], stages[-1])
+    except (ValueError, TypeError, KeyError):
+        generation_failed(window, "Не удалось проверить итоговый снимок игры.", retry=False)
+        return
+    finish_world(window, seed, "Кампания создана. Все девять этапов завершены.")
 
 
 def finish_world(window, seed, status):
@@ -484,17 +574,21 @@ def finish_world(window, seed, status):
         window.resume_session()
 
 
-def generation_failed(window, message):
+def generation_failed(window, message, *, retry=True):
     if getattr(window, "_generating_session", None) is window._session:
         if not window._legacy_controls:
             failure = window.ollama.last_failure or {}
             if (
-                failure.get("stage") == "world_seed"
+                retry
+                and failure.get("stage") == "world_seed"
                 and failure.get("code") == "invalid_format"
                 and window._world_seed_attempts < 2
             ):
                 request_world(window, message)
                 return
+            stages = getattr(window, "_world_stages", None)
+            if stages is not None and retry:
+                message = f"Мастер не завершил этап {len(stages) + 1}. Готовые этапы сохранены."
             window._generating_session = None
             if hasattr(window, "account_access"):
                 window.account_access.leave()

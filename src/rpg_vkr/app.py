@@ -54,7 +54,7 @@ def main() -> int:
     splash = LoadingScreen()
     app._startup_splash = splash
     splash.show()
-    worker = StartupWorker(app)
+    worker = StartupWorker(app, loopback=args.v2_accounts is not None)
     app._startup_worker = worker
     worker.progress.connect(splash.set_stage)
 

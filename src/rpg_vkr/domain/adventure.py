@@ -33,12 +33,13 @@ class WorldSeed:
     source: str
     signature: str
     version: int = 1
+    canon: dict | None = None
 
     def __post_init__(self):
         plain(self.title, 100)
-        if type(self.version) is not int or self.version not in (1, 2):
+        if type(self.version) is not int or self.version not in (1, 2, 3):
             raise ValueError("Неизвестный формат вступления.")
-        plain(self.opening, 7500 if self.version == 2 else 3500)
+        plain(self.opening, 7500 if self.version >= 2 else 3500)
         plain(self.private_plot, 6000)
         plain(self.source, 160)
         if len(self.signature) != 64 or self.scene.version != "interactive-world-4":
@@ -47,6 +48,23 @@ class WorldSeed:
             raise ValueError("Нужны от одной до шести сюжетных зацепок.")
         for hook in self.hooks:
             plain(hook, 500)
+        if self.version == 3:
+            from rpg_vkr.domain.genesis import validate_canon
+
+            validate_canon(self.canon)
+            laws, _, _, _, plot, region = self.canon["stages"]
+            if (
+                self.title != laws["title"]
+                or self.private_plot != plot["private_plot"]
+                or self.hooks != tuple(plot["hooks"])
+                or self.scene.current != region["start"]
+                or self.scene.spatial is None
+                or self.scene.spatial.routes != tuple(Route(**r) for r in region["routes"])
+                or self.scene.places != tuple(Place(**p, anchor="gate") for p in region["places"])
+            ):
+                raise ValueError("Стартовая сцена противоречит проверенному канону.")
+        elif self.canon is not None:
+            raise ValueError("Канон требует снимок рождения мира версии 3.")
         types = {d.id: d for d in self.catalog.definitions}
         actors = {a.id: a for a in self.scene.actors}
         things = {t.id: t for t in self.scene.things}
@@ -62,12 +80,15 @@ class WorldSeed:
         value = asdict(self) | {"scene": self.scene.to_dict(), "catalog": self.catalog.to_dict()}
         if self.version == 1:
             value.pop("version")
+        if self.canon is None:
+            value.pop("canon")
         return value
 
     @classmethod
     def from_dict(cls, data):
-        required = set(cls.__dataclass_fields__) - {"version"}
-        if not isinstance(data, dict) or set(data) not in (required, required | {"version"}):
+        required = set(cls.__dataclass_fields__) - {"version", "canon"}
+        optional = {"version", "canon"}
+        if not isinstance(data, dict) or not required <= data.keys() <= required | optional:
             raise ValueError("Неверный снимок рождения мира.")
         return cls(
             **(

@@ -15,11 +15,18 @@ class StartupWorker(QThread):
     ready = Signal()
     failed = Signal(object)
 
+    def __init__(self, parent, *, loopback=False):
+        super().__init__(parent)
+        self.loopback = loopback
+
     def run(self):
         try:
             from rpg_vkr.self_check import check_resources
 
-            check_resources(lambda value, text: self.progress.emit(value, text))
+            check_resources(
+                lambda value, text: self.progress.emit(value, text),
+                loopback=self.loopback,
+            )
             self.ready.emit()
         except Exception as error:
             self.failed.emit(error)

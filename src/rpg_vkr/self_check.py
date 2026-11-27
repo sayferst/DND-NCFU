@@ -10,7 +10,7 @@ from rpg_vkr.build_info import VERSION
 from rpg_vkr.resources import REQUIRED_RESOURCES, RESOURCE_ROOT, data_directory, resource_path
 
 
-def check_resources(progress=lambda value, label: None):
+def check_resources(progress=lambda value, label: None, *, loopback=False):
     from dataclasses import asdict
 
     from PySide6.QtGui import QImage
@@ -40,22 +40,51 @@ def check_resources(progress=lambda value, label: None):
     progress(60, "Каталоги и инструкции")
     import sqlite3
 
-    from PySide6.QtNetwork import QSslSocket
-
     with sqlite3.connect(":memory:") as db:
         if db.execute("SELECT 1").fetchone() != (1,):
             raise ValueError("SQLite unavailable")
-    ssl.create_default_context()
-    if not QSslSocket.supportsSsl():
-        raise RuntimeError("Qt TLS backend unavailable")
+    profile = load_release_profile()
+    if loopback and profile.mode != "developer":
+        raise ValueError("Локальный профиль V2 доступен в сборке разработчика.")
+    network = {} if loopback else check_discovery()
+    progress(75, "Хранилище" if loopback else "Хранилище и защищённое соединение")
+    from rpg_vkr.domain.game_catalog import digest, load, using
+    from rpg_vkr.learning.corpus import diagnostics
+
+    with using(3):
+        catalog_report = {"count": len(load()), "sha256": digest(), "revision": 3}
+
+    return {
+        "ok": True,
+        "mode": "v2-loopback" if loopback else "self-check",
+        "version": VERSION,
+        "release_profile": asdict(profile),
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "resources": checks,
+        **network,
+        "sqlite": sqlite3.sqlite_version,
+        "data_outside_application": str(data_directory()),
+        "network_requests": 0,
+        "automatic_corpus": diagnostics(),
+        "game_catalog": catalog_report,
+    }
+
+
+def check_discovery():
     import base64
     import time
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from PySide6.QtNetwork import QSslSocket
 
     from rpg_vkr.discovery import canonical, verify
 
-    # Verifies native crypto imports in the actual frozen binary, without network or owner keys.
+    ssl.create_default_context()
+    if not QSslSocket.supportsSsl():
+        raise RuntimeError("Qt TLS backend unavailable")
+    # Verify native crypto imports in the frozen binary without network or owner keys.
     key = Ed25519PrivateKey.generate()
     now = int(time.time())
     value = {
@@ -68,30 +97,10 @@ def check_resources(progress=lambda value, label: None):
     signature = base64.b64encode(key.sign(canonical(value))).decode()
     public = base64.b64encode(key.public_key().public_bytes_raw()).decode()
     verify(json.dumps(value | {"signature": signature}).encode(), public)
-    progress(75, "Хранилище и защищённое соединение")
-    from rpg_vkr.domain.game_catalog import digest, load, using
-    from rpg_vkr.learning.corpus import diagnostics
-
-    with using(3):
-        catalog_report = {"count": len(load()), "sha256": digest(), "revision": 3}
-
     return {
-        "ok": True,
-        "mode": "self-check",
-        "version": VERSION,
-        "release_profile": asdict(load_release_profile()),
-        "platform": platform.platform(),
-        "python": platform.python_version(),
-        "frozen": bool(getattr(sys, "frozen", False)),
-        "resources": checks,
         "qt_tls": True,
         "discovery_signature": "native-roundtrip-passed",
         "python_tls": ssl.OPENSSL_VERSION,
-        "sqlite": sqlite3.sqlite_version,
-        "data_outside_application": str(data_directory()),
-        "network_requests": 0,
-        "automatic_corpus": diagnostics(),
-        "game_catalog": catalog_report,
     }
 
 

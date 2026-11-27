@@ -82,6 +82,11 @@ class CampaignRepository:
                 CREATE TABLE IF NOT EXISTS generation_checkpoints(
                     campaign TEXT PRIMARY KEY, input_signature TEXT NOT NULL,
                     payload_digest TEXT NOT NULL, payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS generation_stages(
+                    campaign TEXT NOT NULL, input_signature TEXT NOT NULL,
+                    revision INTEGER NOT NULL, stage INTEGER NOT NULL CHECK(stage BETWEEN 1 AND 8),
+                    payload_digest TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY(campaign,input_signature,revision,stage));
             """)
         self._last_token = None
         self._retained = None
@@ -193,6 +198,61 @@ class CampaignRepository:
             raise ValueError("Контрольная точка мира не соответствует анкете.")
         return seed
 
+    def generation_stages(self, session):
+        if session.generated_world:
+            return []
+        with closing(sqlite3.connect(self.path)) as db:
+            return self._read_generation_stages(db, session, self._generation_key(session))
+
+    def _generation_key(self, session):
+        from rpg_vkr.domain.genesis import REVISION, profile
+
+        signature = hashlib.sha256(dump(profile(session)).encode()).hexdigest()
+        return self.identity(session), signature, REVISION
+
+    def _read_generation_stages(self, db, session, key):
+        from rpg_vkr.domain.genesis import validate_stage
+
+        rows = db.execute(
+            "SELECT stage,payload_digest,payload FROM generation_stages "
+            "WHERE campaign=? AND input_signature=? AND revision=? ORDER BY stage",
+            key,
+        )
+        stages = []
+        for step, digest, raw in rows:
+            body = raw.encode()
+            if (
+                step != len(stages) + 1
+                or len(body) > 256 * 1024
+                or hashlib.sha256(body).hexdigest() != digest
+            ):
+                raise ValueError("Повреждена контрольная точка этапа генерации.")
+            value = json.loads(body)
+            validate_stage(step, value, stages, session)
+            stages.append(value)
+        return stages
+
+    def checkpoint_stage(self, session, step, value):
+        from rpg_vkr.domain.genesis import validate_stage
+
+        raw = dump(value)
+        body = raw.encode()
+        if session.generated_world or len(body) > 256 * 1024:
+            raise ValueError("Этап слишком велик или мир уже создан.")
+        key = self._generation_key(session)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            stages = self._read_generation_stages(db, session, key)
+            if 1 <= step <= len(stages) and stages[step - 1] == value:
+                return
+            if step != len(stages) + 1:
+                raise ValueError("Этот этап уже записан или пропущен предыдущий этап.")
+            validate_stage(step, value, stages, session)
+            db.execute(
+                "INSERT INTO generation_stages VALUES(?,?,?,?,?,?)",
+                (*key, step, hashlib.sha256(body).hexdigest(), raw),
+            )
+
     def sync(self, session):
         token = (
             id(session),
@@ -254,6 +314,7 @@ class CampaignRepository:
             db.execute("DELETE FROM transcripts WHERE campaign=?", (campaign,))
             if session.generated_world:
                 db.execute("DELETE FROM generation_checkpoints WHERE campaign=?", (campaign,))
+                db.execute("DELETE FROM generation_stages WHERE campaign=?", (campaign,))
             state = session.interactive_world
             if state and state.spatial is not None:
                 db.execute(
@@ -459,12 +520,26 @@ class CampaignRepository:
                 }
             result["entity_states"].append(card)
         if private and session.generated_world:
-            result["private_plot"] = session.chronicle.seed.private_plot
+            seed = session.chronicle.seed
+            result["private_plot"] = seed.private_plot
+            if seed.canon:
+                background, _, factions, economy, _, region = seed.canon["stages"]
+                result["world_canon"] = {
+                    "laws": background["laws"],
+                    "local_economy": next(
+                        row for row in economy["economy"] if row["territory"] == region["territory"]
+                    ),
+                    "local_factions": [
+                        row for row in factions["factions"] if row["territory"] == region["territory"]
+                    ][:3],
+                }
         for key in ("recent", "past_conversations", "entity_states", "facts", "hero_notes"):
             while len(dump(result)) > budget and result[key]:
                 result[key].pop()
         if len(dump(result)) > budget:
             result["private_plot"] = result.get("private_plot", "")[: budget // 2]
+        if len(dump(result)) > budget:
+            result.pop("world_canon", None)
         return result
 
     def list_campaigns(self):

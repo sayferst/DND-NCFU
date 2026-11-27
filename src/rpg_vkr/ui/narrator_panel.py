@@ -446,7 +446,7 @@ def cancel_narration(window):
         window.ollama.cancel()
         from rpg_vkr.ui.adventure_panel import generation_failed
 
-        generation_failed(window, "Ожидание отменено.")
+        generation_failed(window, "Ожидание отменено.", retry=False)
         return
     if window._chat_text and not window.action_input.text():
         window.action_input.setText(window._chat_text)
