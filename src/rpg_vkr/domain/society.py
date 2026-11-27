@@ -229,8 +229,7 @@ def emit(e, kind, place, *, cause=None, **details):
 
 
 def neighbors(e, place):
-    p = e.scene.place(place)
-    return sorted(q.id for q in e.scene.places if q.parent == place or q.id == p.parent)
+    return e.scene.neighbors(place)
 
 
 def route(e, source, destination):

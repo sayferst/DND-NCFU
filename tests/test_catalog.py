@@ -422,6 +422,84 @@ def test_generated_sizes_and_new_ids_obey_capacity_without_named_object_conditio
             assert (s.to_dict(), s.dice.checkpoint()) == before
 
 
+def test_magic_storage_has_finite_payload_and_seals_without_destroying_cargo():
+    from rpg_vkr.ui.inventory_readout import readout
+
+    s = Session(seed=19)
+    storage = Definition(
+        "runed_case",
+        "Рунный футляр",
+        "item",
+        ("miscellaneous",),
+        {
+            "container": True,
+            "mass_g": 100,
+            "volume_ml": 400,
+            "capacity_ml": 2000,
+            "max_load_g": 1000,
+            "magic_storage": {"access": "owner", "weight_transfer_permille": 250},
+        },
+    )
+    cargo = Definition(
+        "stone_type", "Камень", "item", ("materials",), {"mass_g": 800, "volume_ml": 200}
+    )
+    inner = Definition(
+        "paper_case",
+        "Короб",
+        "item",
+        ("miscellaneous",),
+        {"container": True, "mass_g": 300, "volume_ml": 500},
+    )
+    s.register_catalog(
+        "осматриваю мастерскую",
+        (storage, cargo, inner),
+        (
+            Entity("case_rune", storage.id, "gate", "hero", state={"magic_storage_until_turn": 8}),
+            Entity("stone", cargo.id, "gate", "hero"),
+            Entity("inner_case", inner.id, "gate", "hero"),
+        ),
+        "Футляр и груз в мастерской",
+        "test-model",
+    )
+    s.submit_interaction(
+        "беру футляр, камень и короб",
+        WorldPlan((Step("take", "case_rune"), Step("take", "stone"), Step("take", "inner_case"))),
+    )
+    s.submit_interaction(
+        "кладу короб в футляр", WorldPlan((Step("put", "inner_case", 1, "case_rune"),))
+    )
+    before = s.to_dict(), s.dice.checkpoint()
+    with pytest.raises(ValueError, match="превышена"):
+        s.submit_interaction(
+            "кладу камень в короб", WorldPlan((Step("put", "stone", 1, "inner_case"),))
+        )
+    assert (s.to_dict(), s.dice.checkpoint()) == before
+    s.submit_interaction("беру короб", WorldPlan((Step("take", "inner_case"),)))
+    initial = readout(s)[1]
+    s.submit_interaction(
+        "кладу камень в футляр", WorldPlan((Step("put", "stone", 1, "case_rune"),))
+    )
+    rows, compact = readout(s)
+    assert any("Свободно 200 г" in row[2] for row in rows)
+    assert int(initial.split()[3]) - int(compact.split()[3]) == 600
+    before = s.to_dict(), s.dice.checkpoint()
+    with pytest.raises(ValueError, match="превышена"):
+        s.submit_interaction(
+            "кладу короб в футляр", WorldPlan((Step("put", "inner_case", 1, "case_rune"),))
+        )
+    assert (s.to_dict(), s.dice.checkpoint()) == before
+    while len(s.turns) < 8:
+        s.submit_interaction("осматриваюсь", WorldPlan((Step("look", ""),)))
+    before = s.to_dict(), s.dice.checkpoint()
+    assert any("Запечатано" in row[2] for row in readout(s)[0])
+    assert readout(s)[1] == initial
+    with pytest.raises(ValueError, match="запечатано"):
+        s.submit_interaction("беру камень", WorldPlan((Step("take", "stone"),)))
+    assert (s.to_dict(), s.dice.checkpoint()) == before
+    assert next(t.holder for t in s.interactive_world.things if t.id == "stone") == "case_rune"
+    assert Session.from_dict(s.to_dict()).to_dict() == s.to_dict()
+
+
 def test_remote_actor_is_not_reached_and_non_action_negation_does_not_block_attack():
     s = Session(seed=5)
     workshop(s)

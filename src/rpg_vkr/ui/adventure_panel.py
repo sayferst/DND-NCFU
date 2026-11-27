@@ -474,7 +474,7 @@ def accept_world(window, value):
 def accept_world_stage(window, value):
     from PySide6.QtCore import QTimer
 
-    from rpg_vkr.domain.genesis import STAGE_ATTEMPTS
+    from rpg_vkr.domain.genesis import STAGE_ATTEMPTS, compile_geography
     from rpg_vkr.ui.v2_accounts import active
 
     session = window._session
@@ -489,6 +489,8 @@ def accept_world_stage(window, value):
             "scene": value,
         }
     try:
+        if step in (3, 7) and "center" in value:
+            value = compile_geography(step, value, stages)
         window._campaign_repository.checkpoint_stage(session, step, value)
     except (ValueError, TypeError, KeyError, RecursionError) as error:
         if window._world_seed_attempts < STAGE_ATTEMPTS:
@@ -580,16 +582,19 @@ def finish_world(window, seed, status):
 def generation_failed(window, message, *, retry=True):
     if getattr(window, "_generating_session", None) is window._session:
         if not window._legacy_controls:
+            from rpg_vkr.domain.genesis import STAGE_ATTEMPTS
+
             failure = window.ollama.last_failure or {}
+            stages = getattr(window, "_world_stages", None)
+            codes = {"invalid_format", "token_limit"} if stages is not None else {"invalid_format"}
             if (
                 retry
                 and failure.get("stage") == "world_seed"
-                and failure.get("code") == "invalid_format"
-                and window._world_seed_attempts < 2
+                and failure.get("code") in codes
+                and window._world_seed_attempts < STAGE_ATTEMPTS
             ):
                 request_world(window, message)
                 return
-            stages = getattr(window, "_world_stages", None)
             if stages is not None and retry:
                 message = f"Мастер не завершил этап {len(stages) + 1}. Готовые этапы сохранены."
             window._generating_session = None

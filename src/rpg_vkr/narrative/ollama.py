@@ -17,7 +17,7 @@ from rpg_vkr.model_runtime.lmstudio import (
     ModelConfig,
     RuntimeFailure,
     build_payload,
-    loaded_models,
+    loaded_model_details,
     parse_completion,
 )
 from rpg_vkr.model_runtime.tools import tool_messages
@@ -223,6 +223,7 @@ class OllamaClient(QObject):
         self.cloud = None
         self.lmstudio_endpoint = ""
         self.lmstudio_contexts = {}
+        self.lmstudio_reasoning_off = set()
         self._lm_exchange = None
         self.lmstudio_relay = None
         from rpg_vkr.narrative.routerai import RouterAIClient
@@ -330,7 +331,6 @@ class OllamaClient(QObject):
 
     def generate_world_stage(self, model, step, stages, error=""):
         from rpg_vkr.domain.genesis import (
-            GEOMETRY_GUIDE,
             REVISION,
             RULES,
             SCHEMAS,
@@ -353,28 +353,28 @@ class OllamaClient(QObject):
             "только строчные латинские буквы, цифры и подчёркивания. "
             "Пример структуры, значения придумай сам:\n" + SCHEMAS[step]
         )
-        if step in (3, 7):
-            system += GEOMETRY_GUIDE
-        if step == 8:
-            from rpg_vkr.narrative.object_prompt import OBJECT_CREATION_GUIDE
-
-            system += OBJECT_CREATION_GUIDE
         user = {
             "revision": REVISION,
             "profile": stages[0],
             "approved": dict(zip(STAGES[1 : step - 1], stages[1:], strict=True)),
             "validation_error": error[:500],
         }
+        output_limit = 8192 if step == 8 else 4096
+        if model not in self.lmstudio_reasoning_off:
+            output_limit *= 2
         self._start(
             "/api/chat",
             "world_seed",
             {
                 "model": model,
                 "stream": False,
-                "options": {"temperature": 0.45, "num_predict": 8192 if step == 8 else 4096},
+                "options": {"temperature": 0.45, "num_predict": output_limit},
                 "response_format": {
                     "type": "json_schema",
-                    "json_schema": {"name": f"world_stage_{step}", "schema": output_schema(step)},
+                    "json_schema": {
+                        "name": f"world_stage_{step}",
+                        "schema": output_schema(step, stages),
+                    },
                 },
                 "messages": [
                     {"role": "system", "content": system},
@@ -1158,6 +1158,8 @@ class OllamaClient(QObject):
                 )
                 if response_format:
                     payload["response_format"] = response_format
+                    if selected in self.lmstudio_reasoning_off:
+                        payload["reasoning_effort"] = "none"
                 url = self.lmstudio_endpoint + "/chat/completions"
                 if tools:
                     payload["messages"] = list(payload["messages"])
@@ -1438,7 +1440,13 @@ class OllamaClient(QObject):
                 raise ValueError("Ответ обрезан до завершения: достигнут лимит генерации")
             if kind == "models":
                 if self.lmstudio_endpoint:
-                    self.lmstudio_contexts = loaded_models(data)
+                    details = loaded_model_details(data)
+                    self.lmstudio_contexts = {
+                        name: model.context_length for name, model in details.items()
+                    }
+                    self.lmstudio_reasoning_off = {
+                        name for name, model in details.items() if model.reasoning_off
+                    }
                     self.models = tuple(self.lmstudio_contexts)
                 else:
                     self.models = local_models(data)

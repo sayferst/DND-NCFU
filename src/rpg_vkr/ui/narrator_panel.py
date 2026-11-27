@@ -397,6 +397,7 @@ def find_models(window):
         if provider == "lmstudio":
             window.ollama.use_lmstudio()
             window.ollama.lmstudio_contexts.clear()
+            window.ollama.lmstudio_reasoning_off.clear()
         window.ollama.models = ()
         window.ollama.list_models()
         refresh_narrator_panels(window)

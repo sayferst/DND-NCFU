@@ -89,6 +89,16 @@ def test_v2_resume_after_interruption_preserves_world_and_dice(qt_app, tmp_path,
     draft = hero()
     original_dice = draft.dice.checkpoint()
     responses = components()
+    responses[8] = {
+        "opening": world_value()["opening"],
+        "resident": {
+            "name": "Рен",
+            "appearance": "Плащ с медной пряжкой",
+            "goal": "Сохранить переправу",
+            "occupation": "Перевозчик",
+        },
+        "objects": [{"name": "Фонарь", "description": "Медный", "purpose": "Освещение"}],
+    }
     calls = []
     monkeypatch.setattr("rpg_vkr.ui.narrator_panel.find_models", lambda *_: None)
     monkeypatch.setattr(
@@ -151,6 +161,7 @@ def test_v2_resume_after_interruption_preserves_world_and_dice(qt_app, tmp_path,
             assert loaded.generated_world and loaded.dice.checkpoint() == original_dice
             assert loaded.chronicle.seed.canon["stages"][4] == responses[6]
             assert loaded.interactive_world.spatial.routes[0].id == "shore"
+            assert any(t.name == "Фонарь" for t in loaded.interactive_world.things)
             assert "world_canon" in repository.recall(loaded, "", private=True)
             assert "world_canon" not in repository.recall(loaded, "")
             assert "янтарная птица" not in window.journal.toPlainText()
@@ -166,6 +177,7 @@ def test_stage_transport_does_not_share_the_three_request_game_turn_budget(qt_ap
     client = OllamaClient(qt_app)
     client.use_lmstudio()
     client.lmstudio_contexts = {"gemma": 32768}
+    client.lmstudio_reasoning_off = {"gemma"}
     sent = []
     monkeypatch.setattr(client, "_send_http", lambda *request, **_: sent.append(request))
     stages = [profile(hero())]
@@ -175,6 +187,7 @@ def test_stage_transport_does_not_share_the_three_request_game_turn_budget(qt_ap
         client.generate_world_stage("gemma", step, stages)
         stages.append(responses[step])
     assert client.request_count == len(sent) == 7
+    assert all(request[2]["reasoning_effort"] == "none" for request in sent)
     assert [request[2]["max_tokens"] for request in sent] == [4096] * 6 + [8192]
     assert [request[2]["response_format"]["json_schema"]["name"] for request in sent] == [
         f"world_stage_{step}" for step in range(2, 9)
@@ -190,4 +203,5 @@ def test_stage_transport_does_not_share_the_three_request_game_turn_budget(qt_ap
             {"model": "gemma", "messages": [{"role": "user", "content": "world"}]},
         )
     assert client.request_count == len(sent) == 3
+    assert all("reasoning_effort" not in request[2] for request in sent)
     assert client.last_failure["code"] == "request_budget"

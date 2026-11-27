@@ -19,21 +19,13 @@ STAGES = (
     "Начальная сцена",
     "Проверка и сохранение мира",
 )
-PLACE_SCHEMA = '{"id":"land","name":"Название","parent":"","description":"Описание"}'
-ROUTE_SCHEMA = (
-    '{"id":"path","origin":"land","destination":"coast","distance_m":null,"bidirectional":true}'
-)
-GEOMETRY_GUIDE = (
-    ' Допустимо добавить positions:[{"place":"coast","frame":"land","x_m":200,'
-    '"y_m":0,"z_m":0,"tolerance_m":50,"size_m":[20,30,5]}]. '
-    "position задаёт смещение в метрах относительно существующего места-начала отсчёта. "
-    "Размер необязателен. Приблизительным координатам укажи допуск. "
-    "Прямое расстояние с учётом допуска не должно превышать длину проложенного пути."
-    " Если два пути соединяют те же места, дай каждому уникальное краткое поле name."
-)
 SCHEMAS = {
     2: '{"title":"Название мира","laws":["Закон"],"history":["Событие"]}',
-    3: '{"places":[' + PLACE_SCHEMA + '],"routes":[' + ROUTE_SCHEMA + "]}",
+    3: (
+        '{"center":{"name":"Название центра","description":"Описание"},'
+        '"neighbors":[{"name":"Побережье","description":"Описание",'
+        '"distance_m":20000,"bidirectional":true}]}'
+    ),
     4: (
         '{"factions":[{"id":"guild","name":"Имя","territory":"land","goal":"Цель"}],'
         '"relations":[{"source":"guild","target":"council","kind":"rivalry"}]}'
@@ -48,25 +40,22 @@ SCHEMAS = {
         '"hooks":["Зацепка"],"private_plot":"Замысел"}'
     ),
     7: (
-        '{"territory":"land","start":"harbor","places":['
-        + PLACE_SCHEMA
-        + '],"routes":['
-        + ROUTE_SCHEMA
-        + "]}"
+        '{"territory":"region_land","center":{"name":"Пристань","description":"Описание"},'
+        '"neighbors":[{"name":"Переправа","description":"Описание",'
+        '"distance_m":500,"bidirectional":true}]}'
     ),
     8: (
-        '{"opening":"Вступление","definitions":[{"id":"innkeeper_type","name":"Имя",'
-        '"kind":"actor","categories":["npcs"],"properties":{"hp_max":10,'
-        '"class":"merchant","appearance":"Внешность","goals":["Цель"]}}],'
-        '"entities":[{"id":"innkeeper","definition_id":"innkeeper_type",'
-        '"parent_id":"harbor","state":{"hp":10,"gold_cp":100}}]}'
+        '{"opening":"Вступление","resident":{"name":"Имя","appearance":"Внешность",'
+        '"goal":"Цель","occupation":"Профессия"},'
+        '"objects":[{"name":"Фонарь","description":"Внешний вид","purpose":"Назначение"}]}'
     ),
 }
 RULES = {
     2: "До шести законов и шести событий. Учти магию, эпоху, технологии и прошлое героя.",
     3: (
-        "От двух до восьми территорий, связанных маршрутами, одна корневая территория. "
-        "Вложенность и маршруты независимы. Дистанция в целых метрах или null, если неизвестна."
+        "Опиши центральную территорию и от одной до пяти соседних областей. "
+        "У каждой области есть путь из центра. "
+        "Дистанция в целых метрах или null, если неизвестна."
     ),
     4: (
         "От двух до восьми фракций на известных территориях. "
@@ -78,25 +67,34 @@ RULES = {
         "и два-три возможных развития. Учти прошлое героя, оставь ему свободу действий."
     ),
     7: (
-        "Выбери одну существующую глобальную территорию. От двух до восьми новых мест, "
-        "одно корневое. Не повторяй глобальные ID. Из start должны быть доступны все местные "
-        "места. Для маршрутов укажи целые метры или null для неизвестного расстояния."
+        "Выбери существующую глобальную территорию. Опиши стартовое место center и от одного "
+        "до пяти разных соседних мест с проходимым путём из center. "
+        "Для путей укажи целые метры или null для неизвестного расстояния."
     ),
     8: (
         "Первая сцена происходит в start. Напиши вступление на русском и создай хотя бы одного "
-        "NPC в start. Добавляй только необходимые предметы и NPC. Для существующих вещей можно "
-        "использовать type_bandage/type_book/type_torch/type_blanket/type_apple. Для товара укажи "
-        "price_cp, 100 медных составляют золотую. Латинские ID должны быть уникальны. "
+        "NPC через resident. Добавь только нужные для первой сцены видимые объекты. "
+        "У объекта можно указать mass_g и volume_ml целыми числами. Пропусти неизвестные значения. "
         "Сведения из private_plot скрыты от героя. Действия героя решает игрок."
     ),
 }
 
 
-def output_schema(step):
+def output_schema(step, prior):
     """Constrain model syntax while the engine checks references and game rules."""
     text = {"type": "string"}
     identifier_schema = {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"}
     integer = {"type": "integer"}
+    territories = (
+        {"type": "string", "enum": [row["id"] for row in prior[2]["places"]]}
+        if step >= 4
+        else identifier_schema
+    )
+    faction_id = (
+        {"type": "string", "enum": [row["id"] for row in prior[3]["factions"]]}
+        if step >= 6
+        else identifier_schema
+    )
 
     def record(required, optional=None):
         return {
@@ -109,31 +107,23 @@ def output_schema(step):
     def array(entries, minimum, maximum):
         return {"type": "array", "items": entries, "minItems": minimum, "maxItems": maximum}
 
-    place = record({"id": identifier_schema, "name": text, "parent": text, "description": text})
-    route = record(
-        {
-            "id": identifier_schema,
-            "origin": identifier_schema,
-            "destination": identifier_schema,
-            "distance_m": {"anyOf": [integer, {"type": "null"}]},
-            "bidirectional": {"type": "boolean"},
-        },
-        {"name": text},
-    )
-    position = record(
-        {
-            "place": identifier_schema,
-            "frame": identifier_schema,
-            "x_m": integer,
-            "y_m": integer,
-            "z_m": integer,
-        },
-        {"tolerance_m": integer, "size_m": array(integer, 3, 3)},
-    )
-    geography_fields = {"places": array(place, 2, 8), "routes": array(route, 1, 24)}
-    coordinates = {"positions": array(position, 0, 8)}
+    geography_fields = {
+        "center": record({"name": text, "description": text}),
+        "neighbors": array(
+            record(
+                {
+                    "name": text,
+                    "description": text,
+                    "distance_m": {"anyOf": [integer, {"type": "null"}]},
+                    "bidirectional": {"type": "boolean"},
+                }
+            ),
+            1,
+            5,
+        ),
+    }
     faction = record(
-        {"id": identifier_schema, "name": text, "territory": identifier_schema, "goal": text}
+        {"id": identifier_schema, "name": text, "territory": territories, "goal": text}
     )
     relation = record(
         {
@@ -144,7 +134,7 @@ def output_schema(step):
     )
     economy = record(
         {
-            "territory": identifier_schema,
+            "territory": territories,
             "inhabitants": text,
             "livelihood": text,
             "resources": array(text, 1, 6),
@@ -153,30 +143,35 @@ def output_schema(step):
     conflict = record(
         {
             "id": identifier_schema,
-            "factions": array(identifier_schema, 2, 5),
-            "territory": identifier_schema,
+            "factions": array(faction_id, 2, 5),
+            "territory": territories,
             "cause": text,
             "developments": array(text, 2, 3),
         }
     )
-    catalog_record = {"type": "object", "additionalProperties": True}
     return {
         2: record({"title": text, "laws": array(text, 1, 6), "history": array(text, 1, 6)}),
-        3: record(geography_fields, coordinates),
+        3: record(geography_fields),
         4: record({"factions": array(faction, 2, 8), "relations": array(relation, 1, 20)}),
         5: record({"economy": array(economy, 2, 8)}),
         6: record(
             {"conflicts": array(conflict, 1, 4), "hooks": array(text, 1, 6), "private_plot": text}
         ),
-        7: record(
-            geography_fields | {"territory": identifier_schema, "start": identifier_schema},
-            coordinates,
-        ),
+        7: record(geography_fields | {"territory": territories}),
         8: record(
             {
                 "opening": text,
-                "definitions": array(catalog_record, 0, 30),
-                "entities": array(catalog_record, 1, 60),
+                "resident": record(
+                    {"name": text, "appearance": text, "goal": text, "occupation": text}
+                ),
+                "objects": array(
+                    record(
+                        {"name": text, "description": text, "purpose": text},
+                        {"mass_g": integer, "volume_ml": integer},
+                    ),
+                    0,
+                    6,
+                ),
             }
         ),
     }[step]
@@ -357,15 +352,121 @@ def validate_canon(canon):
         validate_stage(step, value, [None, *stages])
 
 
+def compile_geography(step, value, prior):
+    """Assign place and path IDs while keeping the writer's geography and distances."""
+    local = step == 7
+    fields(value, "territory center neighbors" if local else "center neighbors")
+    center = value["center"]
+    fields(center, "name description")
+    reserved = {row["id"] for row in prior[2]["places"]} if local else set()
+    prefix = "site_" if local else "region_"
+    while any(id.startswith(prefix) for id in reserved):
+        prefix += "local_"
+    start = prefix + "0"
+    places = [center | {"id": start, "parent": ""}]
+    routes = []
+    for index, row in enumerate(items(value["neighbors"], 1, 5), start=1):
+        fields(row, "name description distance_m bidirectional")
+        target = prefix + str(index)
+        places.append(
+            {"id": target, "parent": start, "name": row["name"], "description": row["description"]}
+        )
+        routes.append(
+            {
+                "id": f"{prefix}route_{index}",
+                "origin": start,
+                "destination": target,
+                "distance_m": row["distance_m"],
+                "bidirectional": row["bidirectional"],
+            }
+        )
+    result = {"places": places, "routes": routes}
+    if local:
+        result.update(territory=value["territory"], start=start)
+    return result
+
+
 def assemble_seed(session, prior, last):
     from rpg_vkr.domain.adventure import build_world
 
     fields(last, "model scene")
     scene = last["scene"]
-    fields(scene, "opening definitions entities")
-    items(scene["definitions"], 0, 30)
-    items(scene["entities"], 1, 60)
     region, plot = prior[6], prior[5]
+    if isinstance(scene, dict) and "objects" in scene:
+        fields(scene, "opening resident objects")
+        definitions, entities = [], []
+        reserved = {row["id"] for row in region["places"]}
+        prefix = "local_prop_"
+        while any(id.startswith(prefix) for id in reserved):
+            prefix += "new_"
+        for index, row in enumerate(items(scene["objects"], 0, 6), start=1):
+            fields(row, "name description purpose", optional="mass_g volume_ml")
+            type_id = f"{prefix}type_{index}"
+            definitions.append(
+                {
+                    "id": type_id,
+                    "name": plain(row["name"], 80),
+                    "kind": "item",
+                    "categories": ["miscellaneous"],
+                    "properties": {
+                        "public_appearance": plain(row["description"], 400),
+                        "public_purpose": plain(row["purpose"], 240),
+                    }
+                    | {key: row[key] for key in ("mass_g", "volume_ml") if key in row},
+                }
+            )
+            entities.append(
+                {
+                    "id": f"{prefix}{index}",
+                    "definition_id": type_id,
+                    "parent_id": region["start"],
+                }
+            )
+        scene = {
+            "opening": scene["opening"],
+            "resident": scene["resident"],
+            "definitions": definitions,
+            "entities": entities,
+        }
+    fields(scene, "opening definitions entities", optional="resident")
+    items(scene["definitions"], 0, 30)
+    items(scene["entities"], 0, 60)
+    if "resident" in scene:
+        resident = scene["resident"]
+        fields(resident, "name appearance goal occupation")
+        reserved = {
+            row["id"]
+            for row in (*scene["definitions"], *scene["entities"], *region["places"])
+            if isinstance(row, dict) and isinstance(row.get("id"), str)
+        }
+        number = 1
+        while f"local_resident_{number}" in reserved or f"local_resident_type_{number}" in reserved:
+            number += 1
+        type_id = f"local_resident_type_{number}"
+        definition = {
+            "id": type_id,
+            "name": plain(resident["name"], 80),
+            "kind": "actor",
+            "categories": ["npcs"],
+            "properties": {
+                "hp_max": 8,
+                "class": "resident",
+                "appearance": plain(resident["appearance"], 400),
+                "goals": [plain(resident["goal"], 240)],
+                "occupation": plain(resident["occupation"], 80),
+            },
+        }
+        actor = {
+            "id": f"local_resident_{number}",
+            "definition_id": type_id,
+            "parent_id": region["start"],
+            "state": {"hp": 8},
+        }
+        scene = {
+            "opening": scene["opening"],
+            "definitions": [*scene["definitions"], definition],
+            "entities": [*scene["entities"], actor],
+        }
     seed = build_world(
         scene
         | {key: region[key] for key in ("start", "places", "routes", "positions") if key in region}

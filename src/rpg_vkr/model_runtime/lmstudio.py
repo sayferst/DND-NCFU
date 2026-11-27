@@ -182,8 +182,14 @@ def parse_completion(data, elapsed_seconds=0.0):
     )
 
 
-def loaded_models(data):
-    """Return instance IDs and their loaded context windows from the native API."""
+@dataclass(frozen=True)
+class LoadedModel:
+    context_length: int
+    reasoning_off: bool
+
+
+def loaded_model_details(data):
+    """Return loaded model settings and optional native capabilities."""
     if not isinstance(data, dict) or not isinstance(data.get("models"), list):
         raise RuntimeFailure("invalid_models")
     loaded = {}
@@ -192,6 +198,10 @@ def loaded_models(data):
             raise RuntimeFailure("invalid_models")
         if model.get("type") != "llm":
             continue
+        capabilities = model.get("capabilities")
+        reasoning = capabilities.get("reasoning") if isinstance(capabilities, dict) else None
+        allowed = reasoning.get("allowed_options") if isinstance(reasoning, dict) else None
+        reasoning_off = isinstance(allowed, list) and "off" in allowed
         instances = model.get("loaded_instances")
         if not isinstance(instances, list):
             raise RuntimeFailure("invalid_models")
@@ -208,8 +218,12 @@ def loaded_models(data):
                 or context <= 0
             ):
                 raise RuntimeFailure("invalid_models")
-            loaded[name] = context
+            loaded[name] = LoadedModel(context, reasoning_off)
     return loaded
+
+
+def loaded_models(data):
+    return {name: model.context_length for name, model in loaded_model_details(data).items()}
 
 
 class LMStudioClient:

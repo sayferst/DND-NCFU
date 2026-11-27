@@ -23,6 +23,7 @@ MODEL_FIELDS = {
     "tools",
     "tool_choice",
     "response_format",
+    "reasoning_effort",
 }
 
 
@@ -59,6 +60,7 @@ class ModelRelay:
             or payload.get("stream") is not False
             or not isinstance(payload.get("model"), str)
             or not isinstance(payload.get("messages"), list)
+            or payload.get("reasoning_effort", "none") != "none"
         ):
             raise Denied(400, "invalid_model_request")
         with self.pending_lock:

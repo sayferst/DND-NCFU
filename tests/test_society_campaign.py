@@ -22,7 +22,7 @@ from rpg_vkr.domain.unified import CLASSES
 from rpg_vkr.unified_session import UnifiedSession, context
 
 
-def started(class_id="warrior", seed=17, *, unconscious=False):
+def started(class_id="warrior", seed=17, *, unconscious=False, one_way=False):
     s = UnifiedSession.create(
         Character(**dict(zip(ABILITY_NAMES, CLASSES[class_id][3], strict=True))),
         class_id,
@@ -31,6 +31,15 @@ def started(class_id="warrior", seed=17, *, unconscious=False):
         catalog_revision=3,
     )
     w = world_value()
+    if one_way:
+        w["routes"] = [
+            {
+                "id": "downriver",
+                "origin": "pier",
+                "destination": "path",
+                "bidirectional": False,
+            }
+        ]
     for a in w["entities"]:
         if a["id"] == "watcher":
             a["parent_id"] = "pier"
@@ -38,6 +47,16 @@ def started(class_id="warrior", seed=17, *, unconscious=False):
                 a["state"].update(hp=0, life="unconscious")
     s.start_world(build_world(w, s, "revision-three-public-test"))
     return s
+
+
+def test_npc_routes_share_the_campaigns_one_way_geography():
+    from rpg_vkr.domain.society import route
+
+    session = started(one_way=True)
+    with c.using(3):
+        engine = Engine(session.gameplay, context(session), DiceRoller(17), {})
+        assert route(engine, "pier", "path") == ["path"]
+        assert route(engine, "path", "pier") is None
 
 
 def test_data_three_rebuilds_without_rewriting_published_data():

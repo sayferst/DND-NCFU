@@ -106,6 +106,19 @@ class Definition:
         for key in ("container", "portable", "open", "locked", "leakproof"):
             if key in self.properties and type(self.properties[key]) is not bool:
                 raise ValueError("Неверное логическое свойство: " + key)
+        if "magic_storage" in self.properties:
+            storage = self.properties["magic_storage"]
+            if (
+                self.kind != "item"
+                or self.properties.get("container") is not True
+                or not isinstance(storage, dict)
+                or storage.keys() != {"access", "weight_transfer_permille"}
+                or storage["access"] not in ("owner", "holder")
+                or type(storage["weight_transfer_permille"]) is not int
+                or not 0 <= storage["weight_transfer_permille"] <= 1000
+                or any(self.properties.get(key, 0) <= 0 for key in ("capacity_ml", "max_load_g"))
+            ):
+                raise ValueError("Магическому хранилищу нужны явные вместимость и правила доступа.")
         if self.kind == "actor" and not 1 <= self.properties.get("hp_max", 0) <= 100000:
             raise ValueError("Существу требуется положительный максимум здоровья.")
         modifiers = self.properties.get("equipment_modifiers", {})
@@ -256,11 +269,21 @@ class Catalog:
 
         for d in self.definitions:
             visit(d, set())
+        locations = {e.id: e.parent_id for e in self.entities}
+        magic_instances = set()
         for e in self.entities:
             if e.definition_id not in definitions:
                 raise ValueError("Экземпляр ссылается на неизвестный тип.")
             d = definitions[e.definition_id]
             state = e.state or {}
+            if "magic_storage" in d.properties:
+                magic_instances.add(e.id)
+            if "magic_storage_until_turn" in state and (
+                "magic_storage" not in d.properties
+                or type(state["magic_storage_until_turn"]) is not int
+                or not 1 <= state["magic_storage_until_turn"] <= 100000
+            ):
+                raise ValueError("Неверный срок действия магического хранилища.")
             if d.kind == "actor":
                 if e.quantity != 1:
                     raise ValueError("У каждого существа должен быть собственный ID.")
@@ -281,6 +304,14 @@ class Catalog:
                         type(relation[key]) is not int or not -10 <= relation[key] <= 10
                     ):
                         raise ValueError("Неверный показатель отношений.")
+        for id in magic_instances:
+            cursor = locations[id]
+            visited = {id}
+            while cursor in locations and cursor not in visited:
+                if cursor in magic_instances:
+                    raise ValueError("Нельзя вкладывать магическое хранилище в другое.")
+                visited.add(cursor)
+                cursor = locations[cursor]
 
     def to_dict(self):
         return {
@@ -479,10 +510,48 @@ def item_properties(catalog, world, aliases):
             return {}
         values = dict(definitions[type_id].properties)
         if e:
-            values.update({k: v for k, v in (e.state or {}).items() if k in {"open", "locked"}})
+            dynamic = {"open", "locked", "magic_storage_until_turn"}
+            values.update({k: v for k, v in (e.state or {}).items() if k in dynamic})
         return values
 
     return properties
+
+
+def contents(things, container_id, *, nested=False):
+    pending = [container_id]
+    while pending:
+        holder = pending.pop()
+        for thing in things:
+            if thing.holder == holder:
+                yield thing
+                if nested and thing.container:
+                    pending.append(thing.id)
+
+
+def measured(things, properties, key):
+    total, unknown = 0, 0
+    for thing in things:
+        value = properties(thing.id).get(key)
+        if value is None:
+            unknown += 1
+        else:
+            total += value * thing.quantity
+    return total, unknown
+
+
+def storage_expired(properties, turn):
+    until = properties.get("magic_storage_until_turn")
+    return until is not None and turn >= until
+
+
+def require_container_access(thing, properties, turn):
+    traits = properties(thing.id)
+    if traits.get("locked"):
+        raise ValueError("Контейнер заперт. Содержимое недоступно.")
+    if storage_expired(traits, turn):
+        raise ValueError("Магическое хранилище запечатано. Содержимое сохранено.")
+    if traits.get("magic_storage", {}).get("access") == "owner" and thing.owner != "hero":
+        raise ValueError("Магическое хранилище доступно только владельцу.")
 
 
 def validate_plan_properties(catalog, world, plan, *, turn_index, aliases=None):
@@ -502,36 +571,37 @@ def validate_plan_properties(catalog, world, plan, *, turn_index, aliases=None):
                 raise ValueError("Предмет закреплён или непереносим; простого взятия недостаточно.")
             while cursor.holder in things:
                 cursor = things[cursor.holder]
-                if properties(cursor.id).get("locked"):
-                    raise ValueError("Контейнер заперт; сначала нужен допустимый способ доступа.")
-            if step.op == "look" and properties(step.target).get("locked"):
-                raise ValueError("Контейнер заперт; содержимое отсюда не видно.")
+                require_container_access(cursor, properties, turn_index)
+            if step.op == "look":
+                require_container_access(things[step.target], properties, turn_index)
         if step.op != "put":
             continue
-        target_props = properties(step.destination)
-        if target_props.get("locked"):
+        if properties(step.destination).get("locked"):
             raise ValueError("Нельзя положить вещь в запертый контейнер.")
+        target = things.get(step.destination)
+        while target is not None:
+            require_container_access(target, properties, turn_index)
+            target = things.get(target.holder)
         after, _, _, _ = apply_plan(
             world,
             plan.prefix(i + 1),
             turn_index=turn_index,
         )
-        for field, maximum in (("volume_ml", "capacity_ml"), ("mass_g", "max_load_g")):
-            if maximum not in target_props:
-                continue
-            total = 0
-            for thing in after.things:
-                cursor, nested = thing, False
-                while cursor.holder in {t.id for t in after.things}:
-                    if cursor.holder == step.destination:
-                        nested = True
-                        break
-                    cursor = next(t for t in after.things if t.id == cursor.holder)
-                if thing.holder != step.destination and not (field == "mass_g" and nested):
+        target = things.get(step.destination)
+        while target is not None:
+            target_props = properties(target.id)
+            if target_props.get("magic_storage") and any(
+                properties(item.id).get("magic_storage")
+                for item in contents(after.things, target.id, nested=True)
+            ):
+                raise ValueError("Нельзя вкладывать магическое хранилище в другое.")
+            for field, maximum in (("volume_ml", "capacity_ml"), ("mass_g", "max_load_g")):
+                if maximum not in target_props:
                     continue
-                value = properties(thing.id).get(field)
-                if value is None:
+                cargo = contents(after.things, target.id, nested=field == "mass_g")
+                total, unknown = measured(cargo, properties, field)
+                if unknown:
                     raise ValueError("Не задан " + field + "; вместимость нельзя подтвердить.")
-                total += value * thing.quantity
-            if total > target_props[maximum]:
-                raise ValueError("Вместимость или допустимая масса контейнера превышена.")
+                if total > target_props[maximum]:
+                    raise ValueError("Вместимость или допустимая масса контейнера превышена.")
+            target = things.get(target.holder)

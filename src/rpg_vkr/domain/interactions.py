@@ -208,15 +208,15 @@ class InteractiveWorld:
         items = self.carried()
         return "; ".join(f"{t.name} ×{t.quantity}" for t in items) or "нет дополнительных предметов"
 
-    def neighbors(self):
+    def neighbors(self, origin=None):
+        place = self.place(origin)
         if self.spatial is None:
-            place = self.place()
             return sorted(p.id for p in self.places if p.parent == place.id or place.parent == p.id)
         return sorted(
             {
-                r.destination if r.origin == self.current else r.origin
+                r.destination if r.origin == place.id else r.origin
                 for r in self.spatial.active
-                if r.origin == self.current or (r.bidirectional and r.destination == self.current)
+                if r.origin == place.id or (r.bidirectional and r.destination == place.id)
             }
         )
 
