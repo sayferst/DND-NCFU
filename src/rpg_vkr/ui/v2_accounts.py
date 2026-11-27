@@ -267,6 +267,7 @@ class CampaignAccess:
         self.connection_status = ConnectionStatus(self)
         w.settings_form.addRow(self.connection_status.button, self.connection_status)
         self.update(self.profile)
+        w._refresh_slots()
         QTimer.singleShot(
             0, w, lambda: find_models(w) if not getattr(w, "_closing", False) else None
         )
@@ -282,6 +283,8 @@ class CampaignAccess:
         self.status.setText(f"{profile['name']} · {profile['role']} · {remaining}")
         self.play_status.setText(f"Игровое время · {remaining}")
         current = profile["remaining_ms"]
+        if (previous == 0) != (current == 0):
+            self.window._refresh_slots()
         if self.lease and type(previous) is int and type(current) is int and current > 0:
             threshold = next((m for m in (1, 5, 15) if previous > m * 60_000 >= current), None)
             if threshold:

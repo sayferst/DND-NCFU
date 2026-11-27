@@ -195,6 +195,9 @@ def test_direct_api_and_desktop_gate(service, qt_app, tmp_path, monkeypatch):
             status.check()
             wait_for(qt_app, status.button.isEnabled)
             assert status.text() == "Игровой сервис доступен\nВход подтверждён\nМастер готов"
+            assert not w.save_buttons[1].isEnabled()
+            w.save_slot(1)
+            assert not w._saves.info(1).occupied
             w.new_character()
             assert not access.lease and not accounts.profile(player)["active"]
             accounts.grant(admin, "player", 12, "grant-00003", "testing")
@@ -205,6 +208,7 @@ def test_direct_api_and_desktop_gate(service, qt_app, tmp_path, monkeypatch):
             w.activateWindow()
             qt_app.processEvents()
             assert access.lease and accounts.profile(player)["active"]
+            assert w.save_buttons[1].isEnabled()
             lease = access.lease
             w.open_section("Настройки")
             assert w.tabs.tabText(w.tabs.currentIndex()) == "Настройки"

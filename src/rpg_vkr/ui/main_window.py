@@ -774,11 +774,16 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
 
     def _refresh_slots(self) -> None:
         self._refresh_workspace()
+        account = getattr(self, "account_access", None)
+        allowed = account is None or account.profile.get("remaining_ms") != 0
         for slot in (1, 2, 3):
             info = self._saves.info(slot)
             active = " · активная" if slot == self._current_slot else ""
             self.slot_labels[slot].setText(f"Ячейка {slot}{active} — {info.description}")
-            self.load_buttons[slot].setEnabled(info.occupied)
+            self.save_buttons[slot].setEnabled(allowed)
+            self.load_buttons[slot].setEnabled(info.occupied and allowed)
+            for button in (self.save_buttons[slot], self.load_buttons[slot]):
+                button.setToolTip("" if allowed else "Попросите игровое время в личном кабинете.")
             self.delete_buttons[slot].setEnabled(info.occupied)
 
     def _confirm(self, text: str) -> bool:
@@ -792,6 +797,9 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         return answer == QMessageBox.StandardButton.Yes
 
     def save_slot(self, slot: int) -> None:
+        account = getattr(self, "account_access", None)
+        if account is not None and not account.can_draft():
+            return
         if self._generating_session is self._session:
             self.statusBar().showMessage("Дождитесь создания мира или отмените ожидание.")
             return
