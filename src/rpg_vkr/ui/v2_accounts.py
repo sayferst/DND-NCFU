@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from rpg_vkr.account_client import AccountClient, AccountError
+from rpg_vkr.model_runtime import RuntimeFailure
+from rpg_vkr.model_runtime.lmstudio import loaded_models
 from rpg_vkr.storage.connection import load_secret, save_secret, windows_credentials_available
 
 MESSAGES = {
@@ -54,6 +56,51 @@ def balance_text(value):
     hours, remainder = divmod((value + 999) // 1000, 3600)
     minute, second = divmod(remainder, 60)
     return f"{hours:02}:{minute:02}:{second:02}"
+
+
+class ConnectionStatus(QLabel):
+    checked = Signal(str)
+
+    def __init__(self, account):
+        super().__init__()
+        self.account = account
+        self.setWordWrap(True)
+        self.button = QPushButton("Проверить подключение")
+        self.button.clicked.connect(self.check)
+        self.checked.connect(self.show_status)
+
+    def check(self):
+        client = AccountClient(self.account.client.port)
+        client.token = self.account.client.token
+        self.button.setEnabled(False)
+        self.setText("Проверяем игровой сервис и мастера…")
+
+        def work():
+            try:
+                profile = client.call("profile")
+            except AccountError as error:
+                text = error_text(error)
+            else:
+                game = (
+                    "Игровая сессия открыта" if profile.get("active") else "Игровой сервис доступен"
+                )
+                try:
+                    models = loaded_models(client.call("model-list"))
+                except (AccountError, RuntimeFailure):
+                    model = "Мастер недоступен"
+                else:
+                    model = "Мастер готов" if models else "Модель мастера не загружена"
+                text = f"{game}\nВход подтверждён\n{model}"
+            try:
+                self.checked.emit(text)
+            except RuntimeError:
+                pass  # The settings window can close while this request is pending.
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_status(self, text):
+        self.setText(text)
+        self.button.setEnabled(True)
 
 
 class Login(QDialog):
@@ -217,6 +264,8 @@ class CampaignAccess:
         self.status.setWordWrap(True)
         menu.notice_layout.addWidget(self.status)
         w.statusBar().addPermanentWidget(self.play_status)
+        self.connection_status = ConnectionStatus(self)
+        w.settings_form.addRow(self.connection_status.button, self.connection_status)
         self.update(self.profile)
         QTimer.singleShot(
             0, w, lambda: find_models(w) if not getattr(w, "_closing", False) else None

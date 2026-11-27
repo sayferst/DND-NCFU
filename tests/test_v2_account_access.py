@@ -15,6 +15,7 @@ from test_adventure import hero, started
 from test_local_narrator import wait_for
 
 from rpg_vkr.account_client import AccountClient, AccountError
+from rpg_vkr.storage.campaigns import CampaignRepository
 from rpg_vkr.storage.slots import SaveSlots
 from rpg_vkr.ui.main_window import MainWindow
 from rpg_vkr.ui.v2_accounts import CampaignAccess, account_save_root
@@ -154,6 +155,22 @@ def test_admin_revocation_charges_once_and_retry_preserves_a_new_session(service
 
 def test_direct_api_and_desktop_gate(service, qt_app, tmp_path, monkeypatch):
     accounts, clock, admin, player = service
+    monkeypatch.setattr(
+        "server.v2_accounts.ModelRelay.list_models",
+        lambda *_: {
+            "models": [
+                {
+                    "type": "llm",
+                    "loaded_instances": [
+                        {
+                            "id": "test-private-model-id",
+                            "config": {"context_length": 32768},
+                        }
+                    ],
+                }
+            ],
+        },
+    )
     with running(accounts) as client:
         with pytest.raises(AccountError, match="session_invalid"):
             client.call("admin")
@@ -174,6 +191,10 @@ def test_direct_api_and_desktop_gate(service, qt_app, tmp_path, monkeypatch):
         try:
             access.install()
             assert not w.developer_console.enter()
+            status = access.connection_status
+            status.check()
+            wait_for(qt_app, status.button.isEnabled)
+            assert status.text() == "Игровой сервис доступен\nВход подтверждён\nМастер готов"
             w.new_character()
             assert not access.lease and not accounts.profile(player)["active"]
             accounts.grant(admin, "player", 12, "grant-00003", "testing")
@@ -249,6 +270,22 @@ def test_all_developer_sections_open_for_server_admin(service, qt_app, tmp_path,
             wait_for(qt_app, lambda: center.health_button.isEnabled())
             assert center.health_result["Кампании SQLite"] == "ok"
             assert center.health_result["Ресурсы приложения"] > 0
+            assert center.show_section("Память кампаний")
+            backup = tmp_path / "backup.sqlite3"
+            monkeypatch.setattr(
+                "rpg_vkr.ui.v2_developer.QFileDialog.getSaveFileName",
+                lambda *_: (str(backup), ""),
+            )
+            center.backup_campaigns()
+            wait_for(qt_app, center.backup_button.isEnabled)
+            assert "Копия SQLite проверена" in center.output.toPlainText()
+            campaign = window._campaign_repository.identity(window._session)
+            assert CampaignRepository(backup).load(campaign).to_dict() == before[0]
+            saved = backup.read_bytes()
+            center.backup_campaigns()
+            wait_for(qt_app, center.backup_button.isEnabled)
+            assert "Копия не создана" in center.output.toPlainText()
+            assert backup.read_bytes() == saved
             window.account_access.clear_login()
             assert not window.developer_console.enter()
         finally:

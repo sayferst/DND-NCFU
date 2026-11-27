@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -673,6 +674,31 @@ class CampaignRepository:
             )
             if not result.rowcount:
                 raise ValueError("Кампания отсутствует.")
+
+    def backup(self, path):
+        target = Path(path)
+        source = self.path.resolve().as_uri() + "?mode=ro"
+        with target.open("xb"):
+            pass
+        deadline = time.monotonic() + 30
+
+        def progress(*_):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Истекло время резервного копирования SQLite.")
+
+        try:
+            with (
+                closing(sqlite3.connect(source, uri=True)) as live,
+                closing(sqlite3.connect(target)) as copy,
+            ):
+                if live.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
+                    raise ValueError("Выбрана другая база.")
+                live.backup(copy, pages=128, progress=progress)
+                if copy.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise ValueError("Копия SQLite не прошла проверку.")
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
 
     def geography(self, id):
         with closing(sqlite3.connect(self.path)) as db:

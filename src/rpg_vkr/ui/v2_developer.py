@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -101,6 +102,7 @@ class V2Developer(QWidget):
         self.dice_button = QPushButton("Пробный бросок…")
         self.health_button = QPushButton("Проверить среду")
         self.library_button = QPushButton("Открыть карточки…")
+        self.backup_button = QPushButton("Копия SQLite…")
         content = QVBoxLayout()
         content.addWidget(self.heading)
         content.addWidget(self.campaigns)
@@ -114,6 +116,7 @@ class V2Developer(QWidget):
             self.dice_button,
             self.health_button,
             self.library_button,
+            self.backup_button,
         ):
             row.addWidget(button)
         content.addLayout(row)
@@ -130,6 +133,7 @@ class V2Developer(QWidget):
         self.health_button.clicked.connect(self.start_health)
         self.health_ready.connect(self.finish_health)
         self.library_button.clicked.connect(self.browse_library)
+        self.backup_button.clicked.connect(self.backup_campaigns)
 
     def show_section(self, name):
         selected = self.campaigns.currentData()
@@ -168,6 +172,7 @@ class V2Developer(QWidget):
             "Снять показатели" if name == "Мониторинг" else "Проверить среду"
         )
         self.library_button.setVisible(name == "SQL-библиотека")
+        self.backup_button.setVisible(name == "Память кампаний")
         if name == "Промпты":
             self.pages.setCurrentWidget(self.prompt_studio)
             return self.prompt_studio.refresh()
@@ -459,6 +464,15 @@ class V2Developer(QWidget):
 
     def finish_health(self, value):
         token, section, result = value
+        if section == "Память кампаний":
+            self.backup_button.setEnabled(True)
+            if (
+                token == self.account.client.token
+                and self.account.call("admin") is not None
+                and self.nav.currentItem() is self.entries[section]
+            ):
+                self.output.setPlainText(result)
+            return
         self.health_button.setEnabled(True)
         if token != self.account.client.token or self.account.call("admin") is None:
             return
@@ -471,6 +485,37 @@ class V2Developer(QWidget):
             self.output.setPlainText(
                 json.dumps(self.details(section, self.overview), ensure_ascii=False, indent=2)
             )
+
+    def backup_campaigns(self):
+        repository = self.window._campaign_repository
+        if (
+            not repository
+            or not self.backup_button.isEnabled()
+            or self.account.call("admin") is None
+        ):
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Копия базы кампаний", "campaigns-backup.sqlite3", "SQLite (*.sqlite3)"
+        )
+        if not path:
+            return
+        token = self.account.client.token
+        self.backup_button.setEnabled(False)
+        self.output.setPlainText("Копируем и проверяем базу кампаний…")
+
+        def work():
+            try:
+                repository.backup(path)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                result = "Копия не создана. " + str(error)
+            else:
+                result = f"Копия SQLite проверена и сохранена.\n{path}"
+            try:
+                self.health_ready.emit((token, "Память кампаний", result))
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
 
     def browse_library(self):
         from rpg_vkr.world_library.store import Library
