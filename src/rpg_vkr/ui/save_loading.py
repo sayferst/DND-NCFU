@@ -5,14 +5,15 @@ from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QVBoxLayout
 
 
 class SaveReader(QThread):
-    def __init__(self, saves, slot, parent):
+    def __init__(self, saves, slot, parent, load_options):
         super().__init__(parent)
         self.saves, self.slot = saves, slot
+        self.load_options = load_options
         self.session = self.error = None
 
     def run(self):
         try:
-            self.session = self.saves.load(self.slot)
+            self.session = self.saves.load(self.slot, **self.load_options)
         except Exception as error:
             self.error = error
 
@@ -31,7 +32,7 @@ class LoadDialog(QDialog):
             super().closeEvent(event)
 
 
-def read_with_progress(parent, saves, slot):
+def read_with_progress(parent, saves, slot, **load_options):
     dialog = LoadDialog(parent)
     dialog.setWindowTitle("Загрузка кампании")
     dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -46,7 +47,7 @@ def read_with_progress(parent, saves, slot):
     progress = QProgressBar()
     progress.setRange(0, 0)
     layout.addWidget(progress)
-    dialog.reader = reader = SaveReader(saves, slot, dialog)
+    dialog.reader = reader = SaveReader(saves, slot, dialog, load_options)
     reader.finished.connect(dialog.accept)
     reader.start()
     try:

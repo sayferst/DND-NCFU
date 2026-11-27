@@ -555,7 +555,9 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             if self._session.progress.enabled or self._session.turns or self._session.chronicle:
                 self._campaign_repository.sync(self._session)
             self._session._memory_provider = self._recall_campaign
-            if hasattr(self, "campaign_choice"):
+            if hasattr(self, "campaign_browser"):
+                self.campaign_browser.sync(self.tabs.currentIndex())
+            elif hasattr(self, "campaign_choice"):
                 selected = self.campaign_choice.currentData()
                 self.campaign_choice.clear()
                 for id, hero, title, _ in self._campaign_repository.list_campaigns():
@@ -815,10 +817,15 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             from rpg_vkr.ui.save_loading import read_with_progress
 
             session = read_with_progress(self, self._saves, slot)
-            if account is not None and not account.is_admin:
-                session = self._campaign_repository.load(
-                    self._campaign_repository.identity(session)
-                )
+            if account is not None:
+                repo = self._campaign_repository
+                if repo is None:
+                    raise ValueError("Хранилище кампаний недоступно.")
+                campaign = repo.identity(session)
+                if repo.is_archived(campaign):
+                    raise ValueError("Восстановите кампанию из архива перед загрузкой.")
+                if not account.is_admin:
+                    session = read_with_progress(self, repo, campaign, allow_archived=False)
         except (SaveError, ValueError, OSError, sqlite3.Error) as error:
             QMessageBox.warning(self, "Ошибка загрузки", str(error))
             return

@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,6 +13,18 @@ from rpg_vkr.domain.spatial import committed_travels
 from rpg_vkr.storage.catalog import live_records
 
 APPLICATION_ID = 1145980237
+
+
+@dataclass(frozen=True)
+class CampaignListing:
+    id: str
+    hero: str
+    title: str
+    updated_at: str
+    place: str
+    turns: int | None
+    world_minute: int | None
+    generated: bool
 
 
 def dump(value):
@@ -42,6 +54,12 @@ class CampaignRepository:
                     id TEXT PRIMARY KEY, hero TEXT NOT NULL, title TEXT NOT NULL,
                     revision INTEGER NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL,
                     updated_at TEXT NOT NULL, schema_version INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS campaign_browser(
+                    campaign TEXT PRIMARY KEY REFERENCES campaigns(id),
+                    custom_title TEXT NOT NULL DEFAULT '',
+                    archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+                    place TEXT NOT NULL DEFAULT '', turns INTEGER, world_minute INTEGER,
+                    generated INTEGER CHECK(generated IN (0,1)));
                 CREATE TABLE IF NOT EXISTS events(
                     id TEXT PRIMARY KEY, campaign TEXT NOT NULL, turn INTEGER NOT NULL,
                     action TEXT NOT NULL, result TEXT NOT NULL, source TEXT NOT NULL,
@@ -286,6 +304,7 @@ class CampaignRepository:
             ).fetchone()
             if previous and previous[1] == digest:
                 db.execute("UPDATE campaigns SET title=? WHERE id=?", (title, campaign))
+                self._index_campaign(db, session, campaign)
                 self._last_token = token
                 self._retained = (
                     session,
@@ -298,7 +317,10 @@ class CampaignRepository:
                 return
             revision = previous[0] + 1 if previous else 1
             db.execute(
-                "INSERT OR REPLACE INTO campaigns VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO campaigns VALUES (?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET hero=excluded.hero,title=excluded.title,"
+                "revision=excluded.revision,digest=excluded.digest,payload=excluded.payload,"
+                "updated_at=excluded.updated_at,schema_version=excluded.schema_version",
                 (
                     campaign,
                     session.character.name,
@@ -310,6 +332,7 @@ class CampaignRepository:
                     session.schema_version,
                 ),
             )
+            self._index_campaign(db, session, campaign)
             db.execute("DELETE FROM current_events WHERE campaign=?", (campaign,))
             db.execute("DELETE FROM transcripts WHERE campaign=?", (campaign,))
             if session.generated_world:
@@ -555,6 +578,102 @@ class CampaignRepository:
                 "SELECT id,hero,title,updated_at FROM campaigns ORDER BY updated_at DESC LIMIT 50"
             ).fetchall()
 
+    @staticmethod
+    def _index_campaign(db, session, campaign):
+        generated = session.generated_world
+        db.execute(
+            """INSERT INTO campaign_browser(campaign,place,turns,world_minute,generated)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(campaign) DO UPDATE SET place=excluded.place,turns=excluded.turns,
+                   world_minute=excluded.world_minute,generated=excluded.generated""",
+            (
+                campaign,
+                session.current_place_name if generated else "",
+                len(session.turns),
+                session.world_minute if generated else None,
+                int(generated),
+            ),
+        )
+
+    def browse(self, query="", *, archived=False, generated_only=False, limit=50):
+        query = " ".join(query.casefold().split())[:160]
+        with closing(sqlite3.connect(self.path)) as db:
+            db.create_function("casefold", 1, str.casefold, deterministic=True)
+            rows = db.execute(
+                """WITH records AS (
+                   SELECT c.id,c.hero,COALESCE(NULLIF(b.custom_title,''),c.title) AS title,
+                          c.updated_at,COALESCE(NULLIF(b.place,''),(
+                              SELECT json_extract(p.value,'$.name')
+                              FROM json_each(g.payload,'$.places') p
+                              WHERE json_extract(p.value,'$.id')=json_extract(g.payload,'$.current')
+                              LIMIT 1
+                          ), CASE WHEN b.generated IS NULL AND json_valid(c.payload) THEN (
+                              SELECT json_extract(p.value,'$.name')
+                              FROM json_each(COALESCE(
+                                  json_extract(c.payload,'$.interactive_world.places'),
+                                  json_extract(c.payload,'$.snapshot.interactive_world.places')
+                              )) p
+                              WHERE json_extract(p.value,'$.id')=COALESCE(
+                                  json_extract(c.payload,'$.interactive_world.current'),
+                                  json_extract(c.payload,'$.snapshot.interactive_world.current'))
+                              LIMIT 1
+                          ) END,'') AS place,
+                          COALESCE(b.turns,CASE WHEN json_valid(c.payload)
+                              THEN COALESCE(
+                                  json_array_length(c.payload,'$.turns'),
+                                  json_array_length(c.payload,'$.snapshot.turns')
+                              ) END) AS turns,
+                          CASE WHEN b.generated IS NOT NULL THEN b.world_minute
+                              WHEN json_valid(c.payload)
+                              THEN COALESCE(json_extract(c.payload,'$.gameplay.state.minute'),
+                                            json_extract(c.payload,'$.snapshot.gameplay.state.minute'))
+                              END AS minute,
+                          COALESCE(b.generated,CASE WHEN json_valid(c.payload) THEN
+                              json_type(c.payload,'$.chronicle.seed') IS 'object' OR
+                              json_type(c.payload,'$.snapshot.chronicle.seed') IS 'object'
+                              ELSE 0 END) AS generated
+                   FROM campaigns c LEFT JOIN campaign_browser b ON b.campaign=c.id
+                   LEFT JOIN geography g ON g.campaign=c.id
+                   WHERE COALESCE(b.archived,0)=?
+                )
+                SELECT * FROM records WHERE (?=0 OR generated=1) AND (
+                    ?='' OR instr(casefold(title),?) OR instr(casefold(hero),?)
+                         OR instr(casefold(place),?)
+                )
+                ORDER BY updated_at DESC,id LIMIT ?""",
+                (int(archived), int(generated_only), query, query, query, query, limit),
+            ).fetchall()
+        return [CampaignListing(*row[:-1], bool(row[-1])) for row in rows]
+
+    def is_archived(self, campaign):
+        with closing(sqlite3.connect(self.path)) as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM campaign_browser WHERE campaign=? AND archived=1", (campaign,)
+                ).fetchone()
+                is not None
+            )
+
+    def rename_campaign(self, campaign, title):
+        title = " ".join(title.split())
+        if not 1 <= len(title) <= 100:
+            raise ValueError("Название должно содержать от 1 до 100 символов.")
+        self._update_browser(campaign, "custom_title", title)
+
+    def archive_campaign(self, campaign, archived):
+        self._update_browser(campaign, "archived", int(archived))
+
+    def _update_browser(self, campaign, field, value):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            result = db.execute(
+                f"INSERT INTO campaign_browser(campaign,{field}) "
+                "SELECT id,? FROM campaigns WHERE id=? "
+                f"ON CONFLICT(campaign) DO UPDATE SET {field}=excluded.{field}",
+                (value, campaign),
+            )
+            if not result.rowcount:
+                raise ValueError("Кампания отсутствует.")
+
     def geography(self, id):
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN")
@@ -579,13 +698,17 @@ class CampaignRepository:
             ]
         return json.loads(row[1]) | {"revision": row[0], "travel": moves}
 
-    def load(self, id):
+    def load(self, id, *, allow_archived=True):
         from rpg_vkr.application import Session
 
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute(
-                "SELECT payload,digest,schema_version FROM campaigns WHERE id=?", (id,)
+                "SELECT c.payload,c.digest,c.schema_version,COALESCE(b.archived,0) "
+                "FROM campaigns c LEFT JOIN campaign_browser b ON b.campaign=c.id WHERE c.id=?",
+                (id,),
             ).fetchone()
+        if row and row[3] and not allow_archived:
+            raise ValueError("Восстановите кампанию из архива перед загрузкой.")
         if (
             not row
             or len(row[0].encode()) > 32 * 1024 * 1024

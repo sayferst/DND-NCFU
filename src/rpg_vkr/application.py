@@ -172,6 +172,10 @@ class Session:
         return deepcopy(self._gameplay["state"]) if self._gameplay else None
 
     @property
+    def world_minute(self):
+        return self._gameplay["state"]["minute"] if self._gameplay else None
+
+    @property
     def in_combat(self):
         return bool(self.combat.active or self._gameplay and self._gameplay["state"]["active"])
 

@@ -69,6 +69,10 @@ def install_adventure_panel(window):
         layout.addLayout(archive_row)
     else:
         window.saves_layout.insertLayout(0, archive_row)
+    if window._v2_settings:
+        from rpg_vkr.ui.campaign_browser import CampaignBrowser
+
+        window.campaign_browser = CampaignBrowser(window)
     window.generate_world_button = QPushButton("Создать мир мастером для нового героя")
     window.generate_world_button.clicked.connect(lambda: begin_world(window))
     layout.addWidget(window.generate_world_button)
@@ -222,11 +226,11 @@ def find_memory(window):
         window.memory_results.setPlainText("Память недоступна: " + str(error))
 
 
-def recover(window):
+def recover(window, campaign=None):
     account = getattr(window, "account_access", None)
     if account is not None and not account.can_draft():
         return
-    id = window.campaign_choice.currentData()
+    id = campaign or window.campaign_choice.currentData()
     if not id or not window._campaign_repository:
         return
     if (window._dirty or window._diary_draft) and not window._confirm(
@@ -236,9 +240,13 @@ def recover(window):
     try:
         from rpg_vkr.ui.save_loading import read_with_progress
 
-        session = read_with_progress(window, window._campaign_repository, id)
+        options = {"allow_archived": False} if account is not None else {}
+        session = read_with_progress(window, window._campaign_repository, id, **options)
     except (OSError, ValueError, sqlite3.Error) as error:
         window.diary_status.setText("Кампания не открыта: " + str(error))
+        if hasattr(window, "campaign_browser"):
+            window.open_section("Сохранения")
+            window.campaign_browser.status.setText(str(error))
         return
     if account is not None and session.generated_world and not account.start(session):
         return
@@ -251,6 +259,7 @@ def recover(window):
     window.action_input.clear()
     window._refresh_character()
     window._render_journal()
+    window._rebuild_history()
     window.resume_session()
 
 

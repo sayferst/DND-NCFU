@@ -439,3 +439,61 @@ def test_v2_preferences_apply_cancel_reset_and_restart(qt_app, tmp_path):
     finally:
         restarted.close()
         qt_app.processEvents()
+
+
+def test_v2_campaign_browser_archives_without_touching_snapshot(
+    service, qt_app, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QInputDialog
+
+    from rpg_vkr.ui.main_menu import continue_adventure
+
+    accounts, _, _, player = service
+    window = MainWindow(saves=SaveSlots(tmp_path / "saves"), multiline_chat=True)
+    world = started()
+    repo = window._campaign_repository
+    repo.sync(world)
+    campaign = repo.identity(world)
+    with running(accounts) as client:
+        client.token = player
+        window.account_access = access = CampaignAccess(
+            window, client, tmp_path / "login.dpapi", client.call("profile")
+        )
+        try:
+            access.install()
+            window.open_section("Сохранения")
+            browser = window.campaign_browser
+            assert browser.choice.currentData() == campaign
+            assert world.current_place_name in browser.details.text()
+            assert "Ходов 0" in browser.details.text()
+            monkeypatch.setattr(
+                QInputDialog, "getText", lambda *args, **kw: ("Поход на север", True)
+            )
+            browser.rename_button.click()
+            browser.search.setText("ПОХОД НА СЕВЕР")
+            assert browser.choice.currentData() == campaign
+            window.recover_campaign.click()
+            assert not access.lease and accounts.profile(player)["remaining_ms"] == 0
+            browser.archive_button.click()
+            assert browser.choice.count() == 0
+            assert repo.browse(generated_only=True, limit=1) == []
+            with pytest.raises(ValueError, match="из архива"):
+                repo.load(campaign, allow_archived=False)
+            assert repo.load(campaign).to_dict() == world.to_dict()
+            browser.archived.setChecked(True)
+            assert browser.choice.currentData() == campaign
+            assert not window.recover_campaign.isEnabled()
+            browser.archive_button.click()
+            assert not repo.is_archived(campaign)
+            browser.search.setText("Несуществующая кампания")
+            chosen = []
+            monkeypatch.setattr(
+                "rpg_vkr.ui.adventure_panel.recover", lambda _, key: chosen.append(key)
+            )
+            window.open_section("Главное меню")
+            continue_adventure(window)
+            assert chosen == [campaign]
+            assert repo.browse()[0].title == "Поход на север"
+        finally:
+            window.close()
+            qt_app.processEvents()

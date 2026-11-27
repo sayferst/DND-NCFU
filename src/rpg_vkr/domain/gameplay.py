@@ -12,6 +12,7 @@ from rpg_vkr.domain.world import WorldState
 
 VERSION = "gameplay-v3-playable-1"
 CATALOG_VERSION = "gameplay-catalog-1"
+STARTING_MINUTE = 8 * 60
 SHOP_STOCK = (
     tuple(WEAPONS) + tuple(k for k in ARMOUR if k != "none") + ("shield", "herb", "iron", "cloth")
 )
@@ -150,7 +151,7 @@ def initial(identity, character):
         "armour": "kit_1",
         "shield": "",
         "copper": 0,
-        "minute": 480,
+        "minute": STARTING_MINUTE,
         "mp": maximum,
         "mp_cap": maximum,
         "spells": [],

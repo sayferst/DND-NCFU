@@ -1,5 +1,6 @@
 """Original offline menu art and existing session navigation."""
 
+import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -161,6 +162,19 @@ class MainMenu(QWidget):
 def continue_adventure(window):
     account = getattr(window, "account_access", None)
     if account is not None and not account.lease:
+        if hasattr(window, "campaign_browser"):
+            from rpg_vkr.ui.adventure_panel import recover
+
+            repo = window._campaign_repository
+            try:
+                recent = repo.browse(generated_only=True, limit=1) if repo else []
+            except (OSError, ValueError, sqlite3.Error):
+                recent = []
+            if recent:
+                recover(window, recent[0].id)
+            else:
+                window.open_section("Сохранения")
+            return
         if window.campaign_choice.count():
             from rpg_vkr.ui.adventure_panel import recover
 
