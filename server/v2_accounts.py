@@ -13,9 +13,11 @@ from pathlib import Path
 
 from server.campaign_accounts import CampaignAccounts
 from server.gateway import Denied
+from server.host_metrics import HostMetrics
 from server.prompt_revisions import PromptRevisions
 
 MODEL_ROUTE = "/api/v2/accounts/model-chat"
+MODEL_QUEUE_CAPACITY = 4
 MODEL_FIELDS = {
     "model",
     "messages",
@@ -35,6 +37,22 @@ class ModelRelay:
         self.prompts = prompts
         self.queue_changed = threading.Condition()
         self.pending = {}
+        self.active_key = None
+        self.host = HostMetrics()
+
+    def monitor(self, token):
+        started = time.perf_counter()
+        with self.accounts.transaction() as db:
+            self.accounts._identity(db, token, admin=True)
+        account_sql_ms = round((time.perf_counter() - started) * 1000, 3)
+        with self.queue_changed:
+            active = self.active_key is not None
+            queue = {
+                "active": active,
+                "waiting": len(self.pending) - int(active),
+                "capacity": MODEL_QUEUE_CAPACITY,
+            }
+        return {"queue": queue, "host": self.host.snapshot(), "account_sql_ms": account_sql_ms}
 
     def list_models(self, token):
         self.accounts.profile(token)
@@ -139,7 +157,7 @@ class ModelRelay:
         with self.queue_changed:
             if key in self.pending:
                 raise Denied(409, "model_request_pending")
-            if len(self.pending) >= 4:
+            if len(self.pending) >= MODEL_QUEUE_CAPACITY:
                 raise Denied(503, "model_queue_full")
             self.pending[key] = None
             queued = next(iter(self.pending)) != key
@@ -163,6 +181,8 @@ class ModelRelay:
                     on_wait(False)
                     waiting = False
             authorize()
+            with self.queue_changed:
+                self.active_key = key
             connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
             try:
                 connection.request(
@@ -190,6 +210,8 @@ class ModelRelay:
                     on_wait(False)
             finally:
                 with self.queue_changed:
+                    if self.active_key == key:
+                        self.active_key = None
                     del self.pending[key]
                     self.queue_changed.notify_all()
 
@@ -302,6 +324,7 @@ class AccountServer(ThreadingHTTPServer):
         self.model = ModelRelay(accounts, model_port, self.prompts)
         self.routes = routes(accounts)
         self.routes["model-list"] = (self.model.list_models, (), True)
+        self.routes["monitor"] = (self.model.monitor, (), True)
         self.routes.update(
             {
                 "prompt-history": (self.prompts.history, (), True),

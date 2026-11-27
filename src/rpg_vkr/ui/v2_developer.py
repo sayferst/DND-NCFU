@@ -70,6 +70,7 @@ class V2Developer(QWidget):
         super().__init__(window)
         self.window, self.account = window, window.account_access
         self.health_result = None
+        self.monitor_result = None
         self.nav = QTreeWidget()
         self.nav.setHeaderHidden(True)
         self.nav.setMaximumWidth(260)
@@ -150,6 +151,7 @@ class V2Developer(QWidget):
             self.prompt_studio.output.clear()
             self.experiments.clear()
             self.health_result = None
+            self.monitor_result = None
             self.pages.setCurrentIndex(0)
             self.window.developer_console.access.authorized = False
             return False
@@ -161,7 +163,10 @@ class V2Developer(QWidget):
         self.grant_button.setVisible(name == "Игровое время")
         self.request_button.setVisible(name == "Игровое время")
         self.dice_button.setVisible(name == "Механики и кубики")
-        self.health_button.setVisible(name == "Тестирование")
+        self.health_button.setVisible(name in {"Тестирование", "Мониторинг"})
+        self.health_button.setText(
+            "Снять показатели" if name == "Мониторинг" else "Проверить среду"
+        )
         self.library_button.setVisible(name == "SQL-библиотека")
         if name == "Промпты":
             self.pages.setCurrentWidget(self.prompt_studio)
@@ -207,7 +212,7 @@ class V2Developer(QWidget):
                 "Модель занята": w.ollama.busy,
                 "Контексты": w.ollama.lmstudio_contexts,
                 "Последние вызовы": w.ollama.events[-20:],
-                "Телеметрия оборудования": "Недоступна в клиенте",
+                "Замер сервера": self.monitor_result,
             }
         if name == "SQL-библиотека":
             configured = os.environ.get("RPG_VKR_WORLD_LIBRARY")
@@ -393,8 +398,14 @@ class V2Developer(QWidget):
     def start_health(self):
         if not self.health_button.isEnabled() or self.account.call("admin") is None:
             return
+        item = self.nav.currentItem()
+        section = item.text(0) if item else "Тестирование"
         self.health_button.setEnabled(False)
-        self.output.setPlainText("Проверяем ресурсы, базы SQLite и подключение модели…")
+        self.output.setPlainText(
+            "Снимаем показатели с сервера…"
+            if section == "Мониторинг"
+            else "Проверяем ресурсы, базы SQLite и подключение модели…"
+        )
         source = self.account.client
         client = AccountClient(source.port)
         client.token = source.token
@@ -406,6 +417,16 @@ class V2Developer(QWidget):
             from rpg_vkr.self_check import check_resources
 
             result = {}
+            if section == "Мониторинг":
+                try:
+                    result = client.call("monitor")
+                except ValueError as error:
+                    result = {"Ошибка": str(error)}
+                try:
+                    self.health_ready.emit((client.token, section, result))
+                except RuntimeError:
+                    pass
+                return
             try:
                 report = check_resources(loopback=True)
                 result["Ресурсы приложения"] = len(report["resources"])
@@ -430,21 +451,26 @@ class V2Developer(QWidget):
             except ValueError as error:
                 result["Загруженные модели"] = str(error)
             try:
-                self.health_ready.emit((client.token, result))
+                self.health_ready.emit((client.token, section, result))
             except RuntimeError:
                 pass
 
         threading.Thread(target=work, daemon=True).start()
 
     def finish_health(self, value):
-        token, result = value
+        token, section, result = value
         self.health_button.setEnabled(True)
         if token != self.account.client.token or self.account.call("admin") is None:
             return
-        self.health_result = result
+        if section == "Мониторинг":
+            self.monitor_result = result
+        else:
+            self.health_result = result
         selected = self.nav.currentItem()
-        if selected and selected.text(0) == "Тестирование":
-            self.output.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+        if selected and selected.text(0) == section:
+            self.output.setPlainText(
+                json.dumps(self.details(section, self.overview), ensure_ascii=False, indent=2)
+            )
 
     def browse_library(self):
         from rpg_vkr.world_library.store import Library

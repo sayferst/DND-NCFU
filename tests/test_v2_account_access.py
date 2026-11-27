@@ -245,7 +245,7 @@ def test_all_developer_sections_open_for_server_admin(service, qt_app, tmp_path,
             qt_app.processEvents()
 
 
-def test_server_uses_fifo_pauses_queued_players_and_rejects_overflow(service):
+def test_server_uses_fifo_pauses_queued_players_and_rejects_overflow(service, monkeypatch):
     accounts, clock, admin, player = service
     players = {"player": player}
     for name in ("second", "third", "fourth", "fifth"):
@@ -255,6 +255,10 @@ def test_server_uses_fifo_pauses_queued_players_and_rejects_overflow(service):
         accounts.grant(admin, name, 100, f"grant-{name}", "testing")
     first_started, release = threading.Event(), threading.Event()
     requests = []
+    monkeypatch.setattr(
+        "server.v2_accounts.HostMetrics.snapshot",
+        lambda _: {"cpu_percent": 12.3, "ram": None, "gpus": None},
+    )
 
     class Model(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -335,6 +339,12 @@ def test_server_uses_fifo_pauses_queued_players_and_rejects_overflow(service):
             assert requests == ["first"]
             assert send(players["second"], "lease-player", "forbidden") == 403
             assert send(players["fifth"], "lease-fifth", "overflow") == 503
+            with pytest.raises(AccountError, match="admin_required"):
+                client.call("monitor")
+            client.token = admin
+            monitor = client.call("monitor")
+            assert monitor["queue"] == {"active": True, "waiting": 3, "capacity": 4}
+            assert monitor["host"]["cpu_percent"] == 12.3
             clock.value += 10
             assert accounts.profile(player)["remaining_ms"] == 90_000
             for name in ("second", "third", "fourth"):
@@ -342,6 +352,7 @@ def test_server_uses_fifo_pauses_queued_players_and_rejects_overflow(service):
             release.set()
             assert [future.result(timeout=5) for future in [first, *queued]] == [200] * 4
             assert requests == ["first", "second", "third", "fourth"]
+            assert client.call("monitor")["queue"]["waiting"] == 0
         finally:
             release.set()
             for server in (gateway, upstream):
