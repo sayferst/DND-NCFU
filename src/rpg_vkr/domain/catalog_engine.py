@@ -644,12 +644,14 @@ class Engine:
     def neighbors(self):
         return self.scene.neighbors()
 
-    def travel(self, destination):
+    def travel(self, destination, *, route_id=""):
         from rpg_vkr.world_library.source_runtime import enabled, speed
 
         if enabled(self) and not speed(self, "hero", 30):
             raise ValueError("Current source condition prevents movement")
         if destination == self.scene.current:
+            if route_id:
+                raise ValueError("Маршрут должен вести в другое место.")
             return
         if destination not in self.neighbors():
             raise ValueError("Нужен известный соседний путь.")
@@ -665,7 +667,7 @@ class Engine:
         ):
             raise ValueError("Путь временно перекрыт природным событием.")
         previous = self.scene.current
-        self.scene = self.scene.move_to(destination)
+        self.scene = self.scene.move_to(destination, route_id=route_id)
         self.world = replace(self.world, location=self.scene.place().anchor)
         event = {"kind": "travel", "destination": destination}
         if self.scene.spatial:

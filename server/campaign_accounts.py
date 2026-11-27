@@ -89,7 +89,9 @@ class CampaignAccounts:
                     ON time_request(account) WHERE status='pending';
             """)
             db.execute("INSERT OR IGNORE INTO installation VALUES(1,?)", (secrets.token_hex(16),))
-            self.installation = db.execute("SELECT identity FROM installation WHERE id=1").fetchone()[0]
+            self.installation = db.execute(
+                "SELECT identity FROM installation WHERE id=1"
+            ).fetchone()[0]
 
     @contextmanager
     def transaction(self):

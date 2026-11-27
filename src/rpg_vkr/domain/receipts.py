@@ -8,7 +8,14 @@ from rpg_vkr.domain.interactions import apply_plan
 
 
 def legacy_spatial_fields(pairs):
-    return {k: v for k, v in pairs if v is not None or k not in {"spatial", "split_route"}}
+    keys = {k for k, _ in pairs}
+    return {
+        k: v
+        for k, v in pairs
+        if (v is not None or k not in {"spatial", "split_route"})
+        and (v or k not in {"positions", "route_id"})
+        and (v or k != "name" or not {"origin", "distance_m", "replaces"} <= keys)
+    }
 
 
 def receipt(session):

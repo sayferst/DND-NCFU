@@ -19,6 +19,7 @@ class Route:
     distance_m: int | None = None
     bidirectional: bool = True
     replaces: str = ""
+    name: str = ""
 
     def __post_init__(self):
         for value in (self.id, self.origin, self.destination):
@@ -28,6 +29,10 @@ class Route:
         if (
             self.origin == self.destination
             or self.id == self.replaces
+            or not isinstance(self.name, str)
+            or self.name != self.name.strip()
+            or len(self.name) > 80
+            or any(ord(c) < 32 or c in "<>" for c in self.name)
             or type(self.bidirectional) is not bool
             or (
                 self.distance_m is not None
@@ -40,6 +45,12 @@ class Route:
         return (self.origin, self.destination) == (origin, destination) or (
             self.bidirectional and (self.destination, self.origin) == (origin, destination)
         )
+
+    def to_dict(self):
+        value = asdict(self)
+        if not self.name:
+            value.pop("name")
+        return value
 
 
 @dataclass(frozen=True)
@@ -87,10 +98,45 @@ class Survey:
 
 
 @dataclass(frozen=True)
+class Position:
+    place: str
+    frame: str
+    x_m: int
+    y_m: int
+    z_m: int
+    tolerance_m: int = 0
+    size_m: tuple[int, int, int] | None = None
+
+    def __post_init__(self):
+        key(self.place)
+        key(self.frame)
+        if (
+            self.place == self.frame
+            or any(
+                type(value) is not int or abs(value) > 20_000_000
+                for value in (self.x_m, self.y_m, self.z_m)
+            )
+            or type(self.tolerance_m) is not int
+            or not 0 <= self.tolerance_m <= 20_000_000
+        ):
+            raise ValueError("Координаты и допуск должны быть указаны в целых метрах.")
+        size = self.size_m
+        if size is not None:
+            if (
+                not isinstance(size, (list, tuple))
+                or len(size) != 3
+                or any(type(value) is not int or not 1 <= value <= 20_000_000 for value in size)
+            ):
+                raise ValueError("Размер места требует длину, ширину и высоту в метрах.")
+            object.__setattr__(self, "size_m", tuple(size))
+
+
+@dataclass(frozen=True)
 class SpatialMap:
     routes: tuple[Route, ...] = ()
     trail: tuple[Travel, ...] = ()
     surveys: tuple[Survey, ...] = ()
+    positions: tuple[Position, ...] = ()
 
     @property
     def active(self):
@@ -128,13 +174,16 @@ class SpatialMap:
                 and first.distance_m + second.distance_m == old.distance_m
             ):
                 raise ValueError("Разделение не сохраняет географию исходного маршрута.")
-        directed = set()
+        directed = {}
         for route in self.active:
             pair = (route.origin, route.destination)
             directions = {pair, pair[::-1]} if route.bidirectional else {pair}
-            if directions & directed:
-                raise ValueError("Дублируется направление между территориями.")
-            directed.update(directions)
+            for direction in directions:
+                names = directed.setdefault(direction, set())
+                name = route.name.casefold()
+                if names and (not name or "" in names or name in names):
+                    raise ValueError("Параллельные пути требуют разных названий.")
+                names.add(name)
         for travel in self.trail:
             route = by_id.get(travel.route_id)
             if route is None or not route.connects(travel.origin, travel.destination):
@@ -146,6 +195,51 @@ class SpatialMap:
             )
         ):
             raise ValueError("Последовательность перемещений нарушена.")
+        if self.positions:
+            self.validate_positions(places)
+
+    def validate_positions(self, places):
+        positions = {position.place: position for position in self.positions}
+        if len(positions) != len(self.positions) or any(
+            not {p.place, p.frame} <= places for p in self.positions
+        ):
+            raise ValueError("Указаны повторные координаты или неизвестная система отсчёта.")
+        anchors = {position.frame for position in self.positions}
+        absolute = {frame: (frame, 0, 0, 0, 0) for frame in anchors - positions.keys()}
+        for place in positions:
+            chain, visited = [], set()
+            cursor = place
+            while cursor not in absolute:
+                if cursor in visited:
+                    raise ValueError("Цикл между системами координат.")
+                visited.add(cursor)
+                position = positions[cursor]
+                chain.append(position)
+                cursor = position.frame
+            for position in reversed(chain):
+                root, x, y, z, error = absolute[position.frame]
+                absolute[position.place] = (
+                    root,
+                    x + position.x_m,
+                    y + position.y_m,
+                    z + position.z_m,
+                    error + position.tolerance_m,
+                )
+        for route in self.routes:
+            origin, destination = absolute.get(route.origin), absolute.get(route.destination)
+            if (
+                route.distance_m is None
+                or not origin
+                or not destination
+                or origin[0] != destination[0]
+            ):
+                continue
+            direct_squared = sum(
+                (a - b) ** 2 for a, b in zip(origin[1:4], destination[1:4], strict=True)
+            )
+            reachable_distance = route.distance_m + origin[4] + destination[4]
+            if direct_squared > reachable_distance**2:
+                raise ValueError("Подтверждённый маршрут короче прямого расстояния.")
 
     def split(self, operation):
         route = next((r for r in self.active if r.id == operation.route_id), None)
@@ -164,6 +258,7 @@ class SpatialMap:
                 operation.distance_m,
                 route.bidirectional,
                 route.id,
+                route.name,
             ),
             Route(
                 operation.second_id,
@@ -172,19 +267,23 @@ class SpatialMap:
                 route.distance_m - operation.distance_m,
                 route.bidirectional,
                 route.id,
+                route.name,
             ),
         )
         return replace(self, routes=self.routes + segments)
 
     def to_dict(self):
-        return asdict(self)
+        value = asdict(self)
+        value["routes"] = tuple(route.to_dict() for route in self.routes)
+        if not self.positions:
+            value.pop("positions")
+        return value
 
     @classmethod
     def from_dict(cls, raw):
-        if not isinstance(raw, dict) or raw.keys() not in (
-            {"routes", "trail"},
-            {"routes", "trail", "surveys"},
-        ):
+        required = {"routes", "trail"}
+        optional = {"surveys", "positions"}
+        if not isinstance(raw, dict) or not required <= raw.keys() <= required | optional:
             raise ValueError("Неверный снимок графа.")
         return cls(
             tuple(Route(**r) for r in raw["routes"]),
@@ -192,6 +291,7 @@ class SpatialMap:
             tuple(
                 Survey(**(s | {"children": tuple(s["children"])})) for s in raw.get("surveys", ())
             ),
+            tuple(Position(**p) for p in raw.get("positions", ())),
         )
 
 

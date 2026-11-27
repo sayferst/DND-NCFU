@@ -325,10 +325,15 @@ class CampaignRepository:
                         dump(
                             {
                                 "places": [asdict(p) for p in state.places],
-                                "routes": [asdict(r) for r in state.spatial.routes],
+                                "routes": [route.to_dict() for route in state.spatial.routes],
                                 "current": state.current,
                                 "visited": sorted(session.visited_places),
                                 "surveys": [asdict(s) for s in state.spatial.surveys],
+                                **(
+                                    {"positions": [asdict(p) for p in state.spatial.positions]}
+                                    if state.spatial.positions
+                                    else {}
+                                ),
                             }
                         ),
                     ),
@@ -530,7 +535,9 @@ class CampaignRepository:
                         row for row in economy["economy"] if row["territory"] == region["territory"]
                     ),
                     "local_factions": [
-                        row for row in factions["factions"] if row["territory"] == region["territory"]
+                        row
+                        for row in factions["factions"]
+                        if row["territory"] == region["territory"]
                     ][:3],
                 }
         for key in ("recent", "past_conversations", "entity_states", "facts", "hero_notes"):

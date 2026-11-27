@@ -481,13 +481,35 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             from rpg_vkr.ui.chronicles_panel import card_html
 
             places = [e for e in self.chronicles_panel.entries if e.category == "places"]
+            geography = {}
+            if not draft:
+                state = self._session.interaction_state()
+                visited = self._session.visited_places
+                if state.spatial is not None:
+                    for point in state.spatial.positions:
+                        if point.place in visited and point.frame in visited:
+                            frame = state.place(point.frame).name
+                            coords = f"X {point.x_m}, Y {point.y_m}, Z {point.z_m} м"
+                            if point.tolerance_m:
+                                coords = f"≈ {coords} (допуск {point.tolerance_m} м)"
+                            details = f"Относительно «{frame}» · {coords}"
+                            if point.size_m:
+                                details += " · Размеры " + "×".join(map(str, point.size_m)) + " м"
+                            geography[point.place] = details
             self.known_places.setRowCount(len(places))
             for row, place in enumerate(places):
                 item = QTableWidgetItem(place.title)
                 item.setData(Qt.ItemDataRole.UserRole, place.key)
                 item.setToolTip(card_html(place, True))
                 self.known_places.setItem(row, 0, item)
-                self.known_places.setItem(row, 1, QTableWidgetItem(place.description))
+                description = place.description
+                if place.key in geography:
+                    description += "\n" + geography[place.key]
+                details = QTableWidgetItem(description)
+                details.setToolTip(description)
+                self.known_places.setItem(row, 1, details)
+            if geography:
+                self.known_places.resizeRowsToContents()
             self.map_location.setText(
                 "Мир ещё не создан." if draft else "Вы здесь: " + self._session.current_place_name
             )

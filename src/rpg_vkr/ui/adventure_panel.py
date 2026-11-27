@@ -392,7 +392,9 @@ def request_world(window, error=""):
         screen.stage.setText(f"Этап {step} из {len(STAGES)} · {STAGES[step - 1]}")
         window.world_generation_status.setText(screen.stage.text())
         try:
-            window.ollama.generate_world_stage(window.local_model.currentText(), step, stages, error)
+            window.ollama.generate_world_stage(
+                window.local_model.currentText(), step, stages, error
+            )
         except (OSError, ValueError) as failure:
             generation_failed(window, str(failure), retry=False)
         return
@@ -472,6 +474,7 @@ def accept_world(window, value):
 def accept_world_stage(window, value):
     from PySide6.QtCore import QTimer
 
+    from rpg_vkr.domain.genesis import STAGE_ATTEMPTS
     from rpg_vkr.ui.v2_accounts import active
 
     session = window._session
@@ -488,7 +491,7 @@ def accept_world_stage(window, value):
     try:
         window._campaign_repository.checkpoint_stage(session, step, value)
     except (ValueError, TypeError, KeyError, RecursionError) as error:
-        if window._world_seed_attempts < 2:
+        if window._world_seed_attempts < STAGE_ATTEMPTS:
             request_world(window, str(error))
         else:
             generation_failed(window, f"Этап {step} не прошёл проверку.", retry=False)

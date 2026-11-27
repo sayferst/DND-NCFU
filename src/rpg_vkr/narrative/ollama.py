@@ -329,7 +329,15 @@ class OllamaClient(QObject):
         self._start_story(frame, model, text, memory=memory, campaign=campaign, history=history)
 
     def generate_world_stage(self, model, step, stages, error=""):
-        from rpg_vkr.domain.genesis import REVISION, RULES, SCHEMAS, STAGES
+        from rpg_vkr.domain.genesis import (
+            GEOMETRY_GUIDE,
+            REVISION,
+            RULES,
+            SCHEMAS,
+            STAGE_ATTEMPTS,
+            STAGES,
+            output_schema,
+        )
 
         if not self.lmstudio_endpoint:
             raise ValueError("Для поэтапной генерации требуется LM Studio.")
@@ -341,9 +349,12 @@ class OllamaClient(QObject):
             "Не изменяй их и используй только имеющиеся ссылки, если шаг требует ссылку. "
             f"Этап {step} из 9. {STAGES[step - 1]}. {RULES[step]} "
             "Верни только один строгий JSON-объект с двойными кавычками. "
-            "Строки на русском, ID латиницей. Пример структуры, значения придумай сам:\n"
-            + SCHEMAS[step]
+            "Описания на русском. ID начинаются со строчной латинской буквы и содержат "
+            "только строчные латинские буквы, цифры и подчёркивания. "
+            "Пример структуры, значения придумай сам:\n" + SCHEMAS[step]
         )
+        if step in (3, 7):
+            system += GEOMETRY_GUIDE
         if step == 8:
             from rpg_vkr.narrative.object_prompt import OBJECT_CREATION_GUIDE
 
@@ -351,7 +362,7 @@ class OllamaClient(QObject):
         user = {
             "revision": REVISION,
             "profile": stages[0],
-            "approved": dict(zip(STAGES[1:step - 1], stages[1:], strict=True)),
+            "approved": dict(zip(STAGES[1 : step - 1], stages[1:], strict=True)),
             "validation_error": error[:500],
         }
         self._start(
@@ -360,12 +371,17 @@ class OllamaClient(QObject):
             {
                 "model": model,
                 "stream": False,
-                "options": {"temperature": 0.6},
+                "options": {"temperature": 0.45, "num_predict": 8192 if step == 8 else 4096},
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": f"world_stage_{step}", "schema": output_schema(step)},
+                },
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
                 ],
             },
+            request_limit=len(SCHEMAS) * STAGE_ATTEMPTS,
         )
 
     def generate_world(self, frame, model, campaign, error=""):
@@ -617,7 +633,9 @@ class OllamaClient(QObject):
                 "на существующем пути можно добавить split_route с полями route_id, place, "
                 "distance_m (от origin в метрах), first_id, second_id. Новая точка указывается "
                 "в places и должна быть целью шага move в этом же плане. "
-                "Обычное ответвление добавляй как новую локацию без split_route."
+                "Обычное ответвление добавляй как новую локацию без split_route. "
+                "Если к цели несколько путей, уточни выбор игрока. "
+                "При однозначном выборе укажи ID в move.route_id или gameplay.args.route_id."
             )
         if self.lmstudio_endpoint and "survey_here" in state:
             prompt += (
@@ -625,6 +643,12 @@ class OllamaClient(QObject):
                 "с target, равным текущему месту. Просто посмотреть — look. "
                 "survey_here хранит подтверждённое обследование: древнее место нельзя "
                 "добавить в обследованную территорию задним числом."
+            )
+            prompt += (
+                "\nКоординаты известных мест заданы в positions. При обнаружении нового места "
+                "можно добавить positions с place из places, frame уже известного места и "
+                "x_m, y_m, z_m, tolerance_m в целых метрах. Не изменяй известные координаты. "
+                "Прямое расстояние и длина маршрута — разные величины."
             )
         if state.get("catalog_actions"):
             from rpg_vkr.narrative.catalog_protocol import GUIDE as CATALOG_GUIDE
@@ -1023,7 +1047,7 @@ class OllamaClient(QObject):
         }
         self._start("/api/chat", "profile", payload)
 
-    def _start(self, path, kind, payload=None):
+    def _start(self, path, kind, payload=None, *, request_limit=None):
         self.cancel()
         self.response_model = ""
         if self.cloud and self.cloud.provider == "routerai":
@@ -1038,7 +1062,7 @@ class OllamaClient(QObject):
             self._routerai_guard.check_key(self.cloud.key)
             self.busy_changed.emit(True)
             return
-        self._send(path, kind, payload)
+        self._send(path, kind, payload, request_limit=request_limit)
 
     def _routerai_verified(self, allowance):
         pending, self._pending_routerai = self._pending_routerai, None
@@ -1057,7 +1081,7 @@ class OllamaClient(QObject):
             self._report("routerai_key", self._model, b"", None, message)
             self.failed.emit(message)
 
-    def _send(self, path, kind, payload=None):
+    def _send(self, path, kind, payload=None, *, request_limit=None):
         if payload is not None and not self.cloud and not self.lmstudio_endpoint:
             if "mn-12b-faun-rp-ru" in payload.get("model", "").casefold():
                 payload = dict(payload)
@@ -1065,11 +1089,13 @@ class OllamaClient(QObject):
         if payload is not None:
             if not self.turn_id:
                 self.begin_turn()
-            if self.request_count >= self.request_limit:
+            if self.request_count >= (request_limit or self.request_limit):
                 self.last_failure = {
                     "code": "request_budget",
                     "stage": kind,
-                    "reason": "Исчерпан предел трёх генераций на ход.",
+                    "reason": "Исчерпан предел запросов на создание мира."
+                    if request_limit
+                    else "Исчерпан предел трёх генераций на ход.",
                 }
                 self.busy_changed.emit(False)
                 self.failed.emit(self.last_failure["reason"] + " Выполненные действия сохранены.")
@@ -1119,13 +1145,19 @@ class OllamaClient(QObject):
                     if kind in {"story_result", "director", "narration"}
                     else "intent"
                 )
+                output_limit = (
+                    options["num_predict"] if request_limit is not None else PROFILE_LIMITS[profile]
+                )
+                response_format = payload.get("response_format")
                 payload = build_payload(
                     config,
                     payload["messages"],
-                    max_tokens=min(PROFILE_LIMITS[profile], context - config.reserve),
+                    max_tokens=min(output_limit, context - config.reserve),
                     temperature=options.get("temperature", 0.6),
                     tools=[tool.schema(name) for name, tool in tools.items()] if tools else None,
                 )
+                if response_format:
+                    payload["response_format"] = response_format
                 url = self.lmstudio_endpoint + "/chat/completions"
                 if tools:
                     payload["messages"] = list(payload["messages"])
@@ -1458,6 +1490,7 @@ class OllamaClient(QObject):
                         "gameplay",
                         "library_requests",
                         "split_route",
+                        "positions",
                     }
                     or not isinstance(value["check"], str)
                     or value["check"] not in {"none", *CHALLENGES}
@@ -1465,11 +1498,11 @@ class OllamaClient(QObject):
                     and value["check"] != "none"
                 ):
                     raise ValueError("Неверный план: действия и проверку нельзя смешивать.")
-                if "split_route" in value and not self.lmstudio_endpoint:
+                spatial_keys = {"split_route", "positions"}
+                if spatial_keys & value.keys() and not self.lmstudio_endpoint:
                     raise ValueError("Изменение маршрута доступно пространственному миру.")
-                plan = WorldPlan.from_dict(
-                    {k: value[k] for k in ("steps", "places", "split_route") if k in value}
-                )
+                plan_keys = {"steps", "places"} | spatial_keys
+                plan = WorldPlan.from_dict({k: value[k] for k in plan_keys & value.keys()})
                 additions = value.get("catalog", {"definitions": [], "entities": [], "reason": ""})
                 if not isinstance(additions, dict) or set(additions) != {
                     "definitions",

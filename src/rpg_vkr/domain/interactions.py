@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from rpg_vkr.domain.character import AbilityCheck, resolve_ability_check
 from rpg_vkr.domain.combat import ACTORS
 from rpg_vkr.domain.dice import D20Roll
-from rpg_vkr.domain.spatial import Route, RouteSplit, SpatialMap, Survey, Travel
+from rpg_vkr.domain.spatial import Position, Route, RouteSplit, SpatialMap, Survey, Travel
 from rpg_vkr.domain.world import LOCATIONS
 
 
@@ -220,14 +220,31 @@ class InteractiveWorld:
             }
         )
 
-    def move_to(self, destination, *, append=False):
+    def move_to(self, destination, *, append=False, route_id=""):
+        if not isinstance(route_id, str):
+            raise ValueError("Неверный путь перехода.")
         if destination == self.current:
+            if route_id:
+                raise ValueError("Маршрут должен вести в другое место.")
             return self
         if destination not in self.neighbors():
             raise ValueError("Нужен связный путь: нельзя перескочить через неизвестное место.")
         if self.spatial is None:
+            if route_id:
+                raise ValueError("Путь по ID доступен в пространственном мире.")
             return replace(self, current=destination)
-        route = next(r for r in self.spatial.active if r.connects(self.current, destination))
+        candidates = [
+            route for route in self.spatial.active if route.connects(self.current, destination)
+        ]
+        if route_id:
+            candidates = [route for route in candidates if route.id == route_id]
+        if not candidates:
+            raise ValueError("Указанный путь сюда не ведёт или больше недоступен.")
+        if len(candidates) > 1:
+            raise ValueError(
+                "Уточните путь: " + ", ".join(route.name for route in candidates) + "."
+            )
+        route = candidates[0]
         trail = self.spatial.trail if append else ()
         return replace(
             self,
@@ -237,10 +254,10 @@ class InteractiveWorld:
             ),
         )
 
-    def with_discovered_places(self, new_places, split=None):
+    def with_discovered_places(self, new_places, split=None, positions=()):
         graph = self.spatial
-        if split is not None and graph is None:
-            raise ValueError("Разделение требует ранее подтверждённого маршрута.")
+        if (split is not None or positions) and graph is None:
+            raise ValueError("Разделение и координаты требуют пространственного мира.")
         if graph is not None:
             surveyed = {s.place for s in graph.surveys}
             if any(p.parent in surveyed for p in new_places):
@@ -254,7 +271,9 @@ class InteractiveWorld:
                 for p in new_places
                 if split is None or p.id != split.place
             )
-            graph = replace(graph, routes=graph.routes + edges, trail=())
+            graph = replace(
+                graph, routes=graph.routes + edges, trail=(), positions=graph.positions + positions
+            )
             if split is not None:
                 graph = graph.split(split)
         return replace(self, places=self.places + tuple(new_places), spatial=graph)
@@ -279,7 +298,7 @@ class InteractiveWorld:
         if self.spatial is not None:
             reachable = set(self.neighbors())
             data["routes_here"] = [
-                asdict(route)
+                route.to_dict()
                 for route in self.spatial.active
                 if any(route.connects(self.current, p) for p in reachable)
             ]
@@ -287,6 +306,8 @@ class InteractiveWorld:
                 (asdict(note) for note in self.spatial.surveys if note.place == self.current),
                 None,
             )
+            if self.spatial.positions:
+                data["positions"] = [asdict(position) for position in self.spatial.positions]
         return data
 
     def to_dict(self):
@@ -296,6 +317,8 @@ class InteractiveWorld:
             value.pop("actors")
         if self.spatial is None:
             value.pop("spatial")
+        else:
+            value["spatial"] = self.spatial.to_dict()
         return value
 
     def thing_dict(self, thing):
@@ -327,6 +350,7 @@ class Step:
     target: str
     quantity: int = 1
     destination: str = ""
+    route_id: str = ""
 
     def __post_init__(self):
         if self.op not in {"take", "drop", "put", "give", "move", "look", "inventory", "survey"}:
@@ -335,6 +359,12 @@ class Step:
             identifier(self.target)
         if self.destination:
             identifier(self.destination)
+        if not isinstance(self.route_id, str):
+            raise ValueError("Неверный путь перехода.")
+        if self.route_id:
+            identifier(self.route_id)
+            if self.op != "move":
+                raise ValueError("Путь можно указывать только для перехода.")
         if type(self.quantity) is not int or not 0 <= self.quantity <= 1000000:
             raise ValueError("Неверное количество в действии.")
 
@@ -344,21 +374,30 @@ class WorldPlan:
     steps: tuple[Step, ...]
     places: tuple[Place, ...] = ()
     split_route: RouteSplit | None = None
+    positions: tuple[Position, ...] = ()
 
     def __post_init__(self):
         if len(self.steps) > 6 or len(self.places) > 2:
             raise ValueError("Разделите длинную цепочку действий на несколько сообщений.")
         if self.places and not self.steps:
             raise ValueError("Новое место требует подтверждённого перехода.")
-        if self.split_route is not None and self.split_route.place not in {
-            p.id for p in self.places
-        }:
+        new = {p.id for p in self.places}
+        if self.split_route is not None and self.split_route.place not in new:
             raise ValueError("Разделение маршрута требует нового места.")
+        if len(self.positions) > len(new) or any(
+            p.place not in new or p.frame in new for p in self.positions
+        ):
+            raise ValueError("Координаты нового места требуют уже известную систему отсчёта.")
 
     def to_dict(self):
         data = asdict(self)
+        for step in data["steps"]:
+            if not step["route_id"]:
+                step.pop("route_id")
         if self.split_route is None:
             data.pop("split_route")
+        if not self.positions:
+            data.pop("positions")
         return data
 
     def prefix(self, count):
@@ -368,14 +407,14 @@ class WorldPlan:
             steps,
             tuple(p for p in self.places if p.id in visited),
             self.split_route if self.split_route and self.split_route.place in visited else None,
+            tuple(p for p in self.positions if p.place in visited),
         )
 
     @classmethod
     def from_dict(cls, data):
-        if not isinstance(data, dict) or set(data) not in (
-            {"steps", "places"},
-            {"steps", "places", "split_route"},
-        ):
+        required = {"steps", "places"}
+        optional = {"split_route", "positions"}
+        if not isinstance(data, dict) or not required <= data.keys() <= required | optional:
             raise ValueError("Неверный план действий мира.")
         if not isinstance(data["steps"], (tuple, list)) or not isinstance(
             data["places"], (tuple, list)
@@ -385,6 +424,7 @@ class WorldPlan:
             tuple(Step(**s) for s in data["steps"]),
             tuple(Place(**p) for p in data["places"]),
             RouteSplit(**data["split_route"]) if "split_route" in data else None,
+            tuple(Position(**p) for p in data.get("positions", ())),
         )
 
 
@@ -464,7 +504,7 @@ def apply_plan(before, plan, *, check_succeeded=True, turn_index=1):
         if new.anchor != next(p.anchor for p in places if p.id == new.parent):
             raise ValueError("Новое место не может менять регион скрытым переходом.")
         places.append(new)
-    state = before.with_discovered_places(plan.places, plan.split_route)
+    state = before.with_discovered_places(plan.places, plan.split_route, plan.positions)
     witnesses, messages, risky = set(), [], False
     stopped_state = stopped_messages = stopped_witnesses = None
     stopped_index = None
@@ -508,7 +548,7 @@ def apply_plan(before, plan, *, check_succeeded=True, turn_index=1):
             if step.target not in {p.id for p in state.places}:
                 raise ValueError("Такое место ещё не зарегистрировано.")
             target = state.place(step.target)
-            state = state.move_to(target.id, append=True)
+            state = state.move_to(target.id, append=True, route_id=step.route_id)
             messages.append("Вы переместились: " + target.name + ".")
             continue
         if step.target not in current_things:

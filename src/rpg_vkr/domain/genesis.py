@@ -4,9 +4,10 @@ from dataclasses import replace
 
 from rpg_vkr.domain.campaign import plain
 from rpg_vkr.domain.interactions import Place, identifier
-from rpg_vkr.domain.spatial import Route, SpatialMap
+from rpg_vkr.domain.spatial import Position, Route, SpatialMap
 
 REVISION = 1
+STAGE_ATTEMPTS = 2
 STAGES = (
     "Проверка анкет",
     "Законы и история мира",
@@ -21,6 +22,14 @@ STAGES = (
 PLACE_SCHEMA = '{"id":"land","name":"Название","parent":"","description":"Описание"}'
 ROUTE_SCHEMA = (
     '{"id":"path","origin":"land","destination":"coast","distance_m":null,"bidirectional":true}'
+)
+GEOMETRY_GUIDE = (
+    ' Допустимо добавить positions:[{"place":"coast","frame":"land","x_m":200,'
+    '"y_m":0,"z_m":0,"tolerance_m":50,"size_m":[20,30,5]}]. '
+    "position задаёт смещение в метрах относительно существующего места-начала отсчёта. "
+    "Размер необязателен. Приблизительным координатам укажи допуск. "
+    "Прямое расстояние с учётом допуска не должно превышать длину проложенного пути."
+    " Если два пути соединяют те же места, дай каждому уникальное краткое поле name."
 )
 SCHEMAS = {
     2: '{"title":"Название мира","laws":["Закон"],"history":["Событие"]}',
@@ -83,6 +92,96 @@ RULES = {
 }
 
 
+def output_schema(step):
+    """Constrain model syntax while the engine checks references and game rules."""
+    text = {"type": "string"}
+    identifier_schema = {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"}
+    integer = {"type": "integer"}
+
+    def record(required, optional=None):
+        return {
+            "type": "object",
+            "properties": required | (optional or {}),
+            "required": list(required),
+            "additionalProperties": False,
+        }
+
+    def array(entries, minimum, maximum):
+        return {"type": "array", "items": entries, "minItems": minimum, "maxItems": maximum}
+
+    place = record({"id": identifier_schema, "name": text, "parent": text, "description": text})
+    route = record(
+        {
+            "id": identifier_schema,
+            "origin": identifier_schema,
+            "destination": identifier_schema,
+            "distance_m": {"anyOf": [integer, {"type": "null"}]},
+            "bidirectional": {"type": "boolean"},
+        },
+        {"name": text},
+    )
+    position = record(
+        {
+            "place": identifier_schema,
+            "frame": identifier_schema,
+            "x_m": integer,
+            "y_m": integer,
+            "z_m": integer,
+        },
+        {"tolerance_m": integer, "size_m": array(integer, 3, 3)},
+    )
+    geography_fields = {"places": array(place, 2, 8), "routes": array(route, 1, 24)}
+    coordinates = {"positions": array(position, 0, 8)}
+    faction = record(
+        {"id": identifier_schema, "name": text, "territory": identifier_schema, "goal": text}
+    )
+    relation = record(
+        {
+            "source": identifier_schema,
+            "target": identifier_schema,
+            "kind": {"type": "string", "enum": ["alliance", "rivalry", "trade", "neutral"]},
+        }
+    )
+    economy = record(
+        {
+            "territory": identifier_schema,
+            "inhabitants": text,
+            "livelihood": text,
+            "resources": array(text, 1, 6),
+        }
+    )
+    conflict = record(
+        {
+            "id": identifier_schema,
+            "factions": array(identifier_schema, 2, 5),
+            "territory": identifier_schema,
+            "cause": text,
+            "developments": array(text, 2, 3),
+        }
+    )
+    catalog_record = {"type": "object", "additionalProperties": True}
+    return {
+        2: record({"title": text, "laws": array(text, 1, 6), "history": array(text, 1, 6)}),
+        3: record(geography_fields, coordinates),
+        4: record({"factions": array(faction, 2, 8), "relations": array(relation, 1, 20)}),
+        5: record({"economy": array(economy, 2, 8)}),
+        6: record(
+            {"conflicts": array(conflict, 1, 4), "hooks": array(text, 1, 6), "private_plot": text}
+        ),
+        7: record(
+            geography_fields | {"territory": identifier_schema, "start": identifier_schema},
+            coordinates,
+        ),
+        8: record(
+            {
+                "opening": text,
+                "definitions": array(catalog_record, 0, 30),
+                "entities": array(catalog_record, 1, 60),
+            }
+        ),
+    }[step]
+
+
 def profile(session):
     campaign = session.campaign
     class_id = (
@@ -99,8 +198,10 @@ def profile(session):
     }
 
 
-def fields(value, keys):
-    if not isinstance(value, dict) or set(value) != set(keys.split()):
+def fields(value, keys, *, optional=""):
+    required = set(keys.split())
+    allowed = required | set(optional.split())
+    if not isinstance(value, dict) or not required <= value.keys() <= allowed:
         raise ValueError("Этап вернул неожиданные поля.")
 
 
@@ -156,9 +257,10 @@ def geography(value, *, local):
     reference(start, ids)
     routes = []
     for row in items(value["routes"], 1, 24):
-        fields(row, "id origin destination distance_m bidirectional")
+        fields(row, "id origin destination distance_m bidirectional", optional="name")
         routes.append(Route(**row))
-    SpatialMap(tuple(routes)).validate(ids, start)
+    positions = tuple(Position(**row) for row in items(value.get("positions", []), 0, len(ids)))
+    SpatialMap(tuple(routes), positions=positions).validate(ids, start)
     reachable = {start}
     for _ in ids:
         for route in routes:
@@ -183,7 +285,7 @@ def validate_stage(step, value, prior, session=None):
         texts(value["history"], 1, 6, 240)
         return
     if step == 3:
-        fields(value, "places routes")
+        fields(value, "places routes", optional="positions")
         geography(value, local=False)
         return
     territories = {row["id"] for row in prior[2]["places"]}
@@ -235,7 +337,7 @@ def validate_stage(step, value, prior, session=None):
         texts(value["hooks"], 1, 6, 500)
         plain(value["private_plot"], 3500)
     elif step == 7:
-        fields(value, "territory start places routes")
+        fields(value, "territory start places routes", optional="positions")
         reference(value["territory"], territories)
         geography(value, local=True)
         if territories.intersection(row["id"] for row in value["places"]):
@@ -266,7 +368,7 @@ def assemble_seed(session, prior, last):
     region, plot = prior[6], prior[5]
     seed = build_world(
         scene
-        | {key: region[key] for key in ("start", "places", "routes")}
+        | {key: region[key] for key in ("start", "places", "routes", "positions") if key in region}
         | {key: plot[key] for key in ("private_plot", "hooks")}
         | {"title": prior[1]["title"]},
         session,

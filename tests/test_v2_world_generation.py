@@ -5,14 +5,16 @@ from copy import deepcopy
 import pytest
 from test_adventure import hero, world_value
 from test_local_narrator import wait_for
-from test_v2_account_access import running, service  # noqa: F401
+from test_v2_account_access import PASSWORD, running
 
 from rpg_vkr.domain.genesis import profile
+from rpg_vkr.narrative.ollama import OllamaClient
 from rpg_vkr.storage.slots import SaveSlots
 from rpg_vkr.ui.adventure_panel import accept_world, begin_world
 from rpg_vkr.ui.main_window import MainWindow
 from rpg_vkr.ui.narrator_panel import cancel_narration
 from rpg_vkr.ui.v2_accounts import CampaignAccess
+from server.campaign_accounts import CampaignAccounts
 
 
 def route(id, origin, destination):
@@ -77,10 +79,12 @@ def components():
     }
 
 
-def test_v2_resume_after_interruption_preserves_world_and_dice(
-    service, qt_app, tmp_path, monkeypatch
-):
-    accounts, _, admin, player = service
+def test_v2_resume_after_interruption_preserves_world_and_dice(qt_app, tmp_path, monkeypatch):
+    accounts = CampaignAccounts(tmp_path / "accounts.sqlite3")
+    accounts.provision_admin("owner", PASSWORD)
+    accounts.register("player", PASSWORD, PASSWORD)
+    admin = accounts.login("owner", PASSWORD)["token"]
+    player = accounts.login("player", PASSWORD)["token"]
     accounts.grant(admin, "player", 180, "test-genesis-grant", "testing")
     draft = hero()
     original_dice = draft.dice.checkpoint()
@@ -137,7 +141,9 @@ def test_v2_resume_after_interruption_preserves_world_and_dice(
                 accept_world(window, responses[step])
                 wait_for(
                     qt_app,
-                    lambda: window._session.generated_world or calls[-1][0] > step,
+                    lambda accepted=step: (
+                        window._session.generated_world or calls[-1][0] > accepted
+                    ),
                 )
 
             assert [step for step, _ in calls] == [2, 3, 3, 4, 4, 5, 6, 7, 8]
@@ -154,3 +160,34 @@ def test_v2_resume_after_interruption_preserves_world_and_dice(
             window._dirty = False
             window.close()
             qt_app.processEvents()
+
+
+def test_stage_transport_does_not_share_the_three_request_game_turn_budget(qt_app, monkeypatch):
+    client = OllamaClient(qt_app)
+    client.use_lmstudio()
+    client.lmstudio_contexts = {"gemma": 32768}
+    sent = []
+    monkeypatch.setattr(client, "_send_http", lambda *request, **_: sent.append(request))
+    stages = [profile(hero())]
+    responses = components()
+    client.begin_turn()
+    for step in range(2, 9):
+        client.generate_world_stage("gemma", step, stages)
+        stages.append(responses[step])
+    assert client.request_count == len(sent) == 7
+    assert [request[2]["max_tokens"] for request in sent] == [4096] * 6 + [8192]
+    assert [request[2]["response_format"]["json_schema"]["name"] for request in sent] == [
+        f"world_stage_{step}" for step in range(2, 9)
+    ]
+    assert client.last_failure is None
+
+    sent.clear()
+    client.begin_turn()
+    for _ in range(4):
+        client._start(
+            "/api/chat",
+            "world_seed",
+            {"model": "gemma", "messages": [{"role": "user", "content": "world"}]},
+        )
+    assert client.request_count == len(sent) == 3
+    assert client.last_failure["code"] == "request_budget"

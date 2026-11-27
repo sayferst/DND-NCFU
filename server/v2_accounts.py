@@ -14,7 +14,16 @@ from server.campaign_accounts import CampaignAccounts
 from server.gateway import Denied
 
 MODEL_ROUTE = "/api/v2/accounts/model-chat"
-MODEL_FIELDS = {"model", "messages", "stream", "max_tokens", "temperature", "tools", "tool_choice"}
+MODEL_FIELDS = {
+    "model",
+    "messages",
+    "stream",
+    "max_tokens",
+    "temperature",
+    "tools",
+    "tool_choice",
+    "response_format",
+}
 
 
 class ModelRelay:

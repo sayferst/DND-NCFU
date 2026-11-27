@@ -43,7 +43,7 @@ PARAMETERS = {
     ),
     "check": ({"task", "dc", "sense"}, {"task", "dc"}),
     "explore": (set(), set()),
-    "travel": ({"destination"}, {"destination"}),
+    "travel": ({"destination", "route_id"}, {"destination"}),
 }
 
 
@@ -435,7 +435,7 @@ def perform(e, command, args):
         explore(e)
         e.action_minutes = 30
     elif command == "travel":
-        e.travel(args["destination"])
+        e.travel(args["destination"], route_id=args.get("route_id", ""))
         e.action_minutes = max(5, 30 - 5 * e.status_power("hero", "haste"))
         if e.state.get("owner_rules_policy") == 1:
             from math import ceil
