@@ -3,14 +3,16 @@
 import json
 import os
 import sqlite3
+import threading
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -23,8 +25,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from rpg_vkr.account_client import AccountClient
 from rpg_vkr.build_info import VERSION
 from rpg_vkr.ui.v2_accounts import balance_text
+from rpg_vkr.ui.v2_experiments import ExperimentPanel
 from rpg_vkr.ui.v2_prompts import PromptStudio
 
 GROUPS = {
@@ -55,13 +59,17 @@ CAMPAIGN = {
     "Память кампаний",
     "Агенты",
     "Журналы",
+    "Эксперименты",
 }
 
 
 class V2Developer(QWidget):
+    health_ready = Signal(object)
+
     def __init__(self, window, models):
         super().__init__(window)
         self.window, self.account = window, window.account_access
+        self.health_result = None
         self.nav = QTreeWidget()
         self.nav.setHeaderHidden(True)
         self.nav.setMaximumWidth(260)
@@ -83,11 +91,15 @@ class V2Developer(QWidget):
         self.pages.addWidget(models)
         self.prompt_studio = PromptStudio(window, self.account)
         self.pages.addWidget(self.prompt_studio)
+        self.experiments = ExperimentPanel(window, self.account, self.campaigns)
+        self.pages.addWidget(self.experiments)
         self.refresh_button = QPushButton("Обновить")
         self.manage_button = QPushButton("Роль или доступ…")
         self.grant_button = QPushButton("Изменить баланс…")
         self.request_button = QPushButton("Рассмотреть запрос…")
         self.dice_button = QPushButton("Пробный бросок…")
+        self.health_button = QPushButton("Проверить среду")
+        self.library_button = QPushButton("Открыть карточки…")
         content = QVBoxLayout()
         content.addWidget(self.heading)
         content.addWidget(self.campaigns)
@@ -99,6 +111,8 @@ class V2Developer(QWidget):
             self.grant_button,
             self.request_button,
             self.dice_button,
+            self.health_button,
+            self.library_button,
         ):
             row.addWidget(button)
         content.addLayout(row)
@@ -112,6 +126,9 @@ class V2Developer(QWidget):
         self.grant_button.clicked.connect(self.grant)
         self.request_button.clicked.connect(self.resolve)
         self.dice_button.clicked.connect(self.roll)
+        self.health_button.clicked.connect(self.start_health)
+        self.health_ready.connect(self.finish_health)
+        self.library_button.clicked.connect(self.browse_library)
 
     def show_section(self, name):
         selected = self.campaigns.currentData()
@@ -131,6 +148,8 @@ class V2Developer(QWidget):
             self.output.clear()
             self.prompt_studio.body.clear()
             self.prompt_studio.output.clear()
+            self.experiments.clear()
+            self.health_result = None
             self.pages.setCurrentIndex(0)
             self.window.developer_console.access.authorized = False
             return False
@@ -142,9 +161,14 @@ class V2Developer(QWidget):
         self.grant_button.setVisible(name == "Игровое время")
         self.request_button.setVisible(name == "Игровое время")
         self.dice_button.setVisible(name == "Механики и кубики")
+        self.health_button.setVisible(name == "Тестирование")
+        self.library_button.setVisible(name == "SQL-библиотека")
         if name == "Промпты":
             self.pages.setCurrentWidget(self.prompt_studio)
             return self.prompt_studio.refresh()
+        if name == "Эксперименты":
+            self.pages.setCurrentWidget(self.experiments)
+            return True
         self.pages.setCurrentIndex(1 if name == "Модель мастера" else 0)
         if name == "Модель мастера":
             return True
@@ -201,11 +225,8 @@ class V2Developer(QWidget):
                 "Схема текущих правил": w._session.schema_version,
                 "Кубики": ["d4", "d6", "d8", "d10", "d12", "d20", "d100"],
             }
-        if name in {"Тестирование", "Эксперименты"}:
-            return (
-                "Результаты текущего локального прогона описаны в docs/V2_LOCAL_MASTER.md.\n"
-                "Изолированные эксперименты запускаются отдельно из каталога training."
-            )
+        if name == "Тестирование":
+            return self.health_result or {"Проверка": "Готова к запуску"}
         identity = self.campaigns.currentData()
         session = repo.load(identity) if identity and repo else w._session
         scene = session.interaction_state()
@@ -287,6 +308,7 @@ class V2Developer(QWidget):
             "Кампания": session.campaign.world_id,
             "Полученные ответы": repo.model_stats(session) if repo else [],
             "Последние действия": [t.action for t in session.turns[-20:]],
+            "Действия администраторов": overview["events"],
         }
 
     def choose_user(self):
@@ -302,9 +324,14 @@ class V2Developer(QWidget):
         name = self.choose_user()
         if name is None:
             return
-        options = ("USER", "TESTER", "Блокировать", "Разблокировать")
+        options = ("USER", "TESTER", "Блокировать", "Разблокировать", "Завершить сеансы")
         action, ok = QInputDialog.getItem(self, "Доступ", name, options, editable=False)
         if ok:
+            if action == "Завершить сеансы":
+                if self.window._confirm(f"Завершить все открытые сеансы аккаунта «{name}»?"):
+                    self.account.call("revoke", name=name, operation=uuid4().hex)
+                    self.refresh()
+                return
             current = next(row for row in self.overview["accounts"] if row["name"] == name)
             role = action if action in options[:2] else current["role"]
             blocked = action == "Блокировать" or (
@@ -362,3 +389,81 @@ class V2Developer(QWidget):
                 self.output.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
             except ValueError as error:
                 self.output.setPlainText(str(error))
+
+    def start_health(self):
+        if not self.health_button.isEnabled() or self.account.call("admin") is None:
+            return
+        self.health_button.setEnabled(False)
+        self.output.setPlainText("Проверяем ресурсы, базы SQLite и подключение модели…")
+        source = self.account.client
+        client = AccountClient(source.port)
+        client.token = source.token
+        repository = self.window._campaign_repository
+        library = os.environ.get("RPG_VKR_WORLD_LIBRARY")
+
+        def work():
+            from rpg_vkr.model_runtime.lmstudio import loaded_models
+            from rpg_vkr.self_check import check_resources
+
+            result = {}
+            try:
+                report = check_resources(loopback=True)
+                result["Ресурсы приложения"] = len(report["resources"])
+                result["Каталог правил"] = report["game_catalog"]
+            except (ValueError, OSError, RuntimeError, sqlite3.Error) as error:
+                result["Ресурсы приложения"] = str(error)
+            for label, path in (
+                ("Кампании SQLite", repository.path if repository else None),
+                ("Библиотека ENGINE9", library),
+            ):
+                if not path:
+                    result[label] = "Файл не подключён"
+                    continue
+                try:
+                    uri = Path(path).resolve().as_uri() + "?mode=ro"
+                    with closing(sqlite3.connect(uri, uri=True)) as db:
+                        result[label] = db.execute("PRAGMA quick_check").fetchone()[0]
+                except (ValueError, OSError, sqlite3.Error) as error:
+                    result[label] = str(error)
+            try:
+                result["Загруженные модели"] = loaded_models(client.call("model-list"))
+            except ValueError as error:
+                result["Загруженные модели"] = str(error)
+            try:
+                self.health_ready.emit((client.token, result))
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def finish_health(self, value):
+        token, result = value
+        self.health_button.setEnabled(True)
+        if token != self.account.client.token or self.account.call("admin") is None:
+            return
+        self.health_result = result
+        selected = self.nav.currentItem()
+        if selected and selected.text(0) == "Тестирование":
+            self.output.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+
+    def browse_library(self):
+        from rpg_vkr.world_library.store import Library
+        from rpg_vkr.world_library.ui import LibraryWindow
+
+        if self.account.call("admin") is None:
+            return
+        configured = os.environ.get("RPG_VKR_WORLD_LIBRARY")
+        if not configured:
+            self.output.setPlainText("Путь к библиотеке ENGINE9 не задан.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Шаблоны ENGINE9")
+        dialog.resize(980, 640)
+        layout = QVBoxLayout(dialog)
+        try:
+            uri = Path(configured).resolve().as_uri() + "?mode=ro"
+            with closing(Library(sqlite3.connect(uri, uri=True))) as library:
+                layout.addWidget(LibraryWindow(library, read_only=True, parent=dialog))
+                dialog.exec()
+        except (ValueError, OSError, sqlite3.Error) as error:
+            self.output.setPlainText(str(error))

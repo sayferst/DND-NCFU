@@ -22,8 +22,8 @@ from rpg_vkr.world_library.model import read_jsonl
 
 
 class LibraryWindow(QWidget):
-    def __init__(self, library):
-        super().__init__()
+    def __init__(self, library, *, read_only=False, parent=None):
+        super().__init__(parent)
         self.setFont(QFont("Segoe UI", 10))
         self.library = library
         self.setWindowTitle("DND-NCFU — библиотека шаблонов мира")
@@ -51,17 +51,18 @@ class LibraryWindow(QWidget):
         tabs.addTab(self.details, "Все поля и происхождение")
         layout.addWidget(self.results, 1)
         layout.addWidget(tabs, 2)
-        actions = QHBoxLayout()
-        for label, callback in (
-            ("Импорт JSONL", self.import_file),
-            ("Предложить новый шаблон", self.propose_file),
-            ("Создать экземпляр в копии мира", self.instantiate),
-            ("Применить в копии мира", self.activate),
-        ):
-            button = QPushButton(label)
-            button.clicked.connect(lambda checked=False, fn=callback: self.guarded(fn))
-            actions.addWidget(button)
-        layout.addLayout(actions)
+        if not read_only:
+            actions = QHBoxLayout()
+            for label, callback in (
+                ("Импорт JSONL", self.import_file),
+                ("Предложить новый шаблон", self.propose_file),
+                ("Создать экземпляр в копии мира", self.instantiate),
+                ("Применить в копии мира", self.activate),
+            ):
+                button = QPushButton(label)
+                button.clicked.connect(lambda checked=False, fn=callback: self.guarded(fn))
+                actions.addWidget(button)
+            layout.addLayout(actions)
         search.clicked.connect(self.search)
         self.query.returnPressed.connect(self.search)
         self.category.currentIndexChanged.connect(self.search)

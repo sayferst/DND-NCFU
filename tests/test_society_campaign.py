@@ -63,6 +63,17 @@ def test_npc_routes_share_the_campaigns_one_way_geography():
         assert route(engine, "path", "pier") is None
 
 
+def test_experiment_replays_the_same_d20_from_separate_copies():
+    from rpg_vkr.domain.experiments import repeat
+
+    session = started(one_way=True, timed=True)
+    before = session.to_dict(), session.dice.checkpoint()
+    report = repeat(before[0], session.schema_version, "perception")
+    assert report["reproducible"]
+    assert report["runs"][0]["rng_sha256"] != report["initial_rng_sha256"]
+    assert (session.to_dict(), session.dice.checkpoint()) == before
+
+
 def test_npc_travel_takes_calendar_time_and_persists_across_save(tmp_path):
     from rpg_vkr.domain.interactions import Step, WorldPlan
     from rpg_vkr.storage.catalog import live_records

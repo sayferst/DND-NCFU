@@ -12,6 +12,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from test_adventure import hero, started
+from test_local_narrator import wait_for
 
 from rpg_vkr.account_client import AccountClient, AccountError
 from rpg_vkr.storage.slots import SaveSlots
@@ -127,6 +128,30 @@ def running(accounts):
             thread.join(5)
 
 
+def test_admin_revocation_charges_once_and_retry_preserves_a_new_session(service):
+    accounts, clock, admin, player = service
+    accounts.grant(admin, "player", 100, "grant-revoke", "testing")
+    accounts.start(player, "world-revoked", "lease-revoked")
+    clock.value += 2
+    with running(accounts) as client:
+        client.token = player
+        with pytest.raises(AccountError, match="admin_required"):
+            client.call("revoke", name="player", operation="revoke-first")
+        client.token = admin
+        assert (
+            client.call("revoke", name="player", operation="revoke-first")["remaining_ms"] == 98000
+        )
+        with pytest.raises(Denied, match="session_invalid"):
+            accounts.profile(player)
+        second = accounts.login("player", PASSWORD)["token"]
+        accounts.start(second, "world-next", "lease-next")
+        retry = client.call("revoke", name="player", operation="revoke-first")
+        assert retry["active"]["id"] == "lease-next"
+        assert [row["target"] for row in client.call("admin")["events"]] == ["player"]
+        with pytest.raises(AccountError, match="account_change_denied"):
+            client.call("revoke", name="owner", operation="revoke-owner")
+
+
 def test_direct_api_and_desktop_gate(service, qt_app, tmp_path, monkeypatch):
     accounts, clock, admin, player = service
     with running(accounts) as client:
@@ -171,7 +196,7 @@ def test_direct_api_and_desktop_gate(service, qt_app, tmp_path, monkeypatch):
             qt_app.processEvents()
 
 
-def test_all_developer_sections_open_for_server_admin(service, qt_app, tmp_path):
+def test_all_developer_sections_open_for_server_admin(service, qt_app, tmp_path, monkeypatch):
     accounts, _, admin, _ = service
     with running(accounts) as client:
         client.token = admin
@@ -187,6 +212,31 @@ def test_all_developer_sections_open_for_server_admin(service, qt_app, tmp_path)
             for section in center.entries:
                 assert center.show_section(section)
                 assert center.heading.text() == section
+            assert center.show_section("Эксперименты")
+            before = window._session.to_dict(), window._session.dice.checkpoint()
+            panel = center.experiments
+            panel.start()
+            wait_for(qt_app, lambda: panel.run.isEnabled())
+            assert panel.result["report"]["reproducible"]
+            assert panel.result["initial_snapshot"] == before[0]
+            assert (window._session.to_dict(), window._session.dice.checkpoint()) == before
+            for suffix in ("json", "csv"):
+                destination = tmp_path / f"experiment.{suffix}"
+                monkeypatch.setattr(
+                    "rpg_vkr.ui.v2_experiments.QFileDialog.getSaveFileName",
+                    lambda *_, target=destination: (str(target), ""),
+                )
+                panel.save()
+                contents = destination.read_text(encoding="utf-8-sig")
+                if suffix == "json":
+                    assert json.loads(contents)["report"]["reproducible"]
+                else:
+                    assert contents.count("look,") == 2
+            assert center.show_section("Тестирование")
+            center.start_health()
+            wait_for(qt_app, lambda: center.health_button.isEnabled())
+            assert center.health_result["Кампании SQLite"] == "ok"
+            assert center.health_result["Ресурсы приложения"] > 0
             window.account_access.clear_login()
             assert not window.developer_console.enter()
         finally:

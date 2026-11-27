@@ -231,6 +231,8 @@ def test_foreign_database_refused(tmp_path):
 
 
 def test_library_window(qt_app, library):
+    from PySide6.QtWidgets import QPushButton
+
     from rpg_vkr.world_library.ui import LibraryWindow
 
     window = LibraryWindow(library)
@@ -250,6 +252,12 @@ def test_library_window(qt_app, library):
     assert '"source_fields"' in shown
     assert "Цена: справочное значение не задано" in shown
     window.close()
+    readonly = LibraryWindow(library, read_only=True)
+    assert [button.text() for button in readonly.findChildren(QPushButton)] == ["Найти"]
+    readonly.query.setText("Короткий лук")
+    readonly.search()
+    assert readonly.results.count() > 0
+    readonly.close()
 
 
 def test_engine_instance_boundary_replay(library, tmp_path):

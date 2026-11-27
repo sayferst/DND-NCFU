@@ -214,6 +214,7 @@ def routes(accounts):
         "admin": (accounts.admin_overview, (), True),
         "grant": (accounts.grant, ("name", "seconds", "operation", "reason"), True),
         "manage": (accounts.manage, ("name", "role", "blocked"), True),
+        "revoke": (accounts.revoke, ("name", "operation"), True),
     }
 
 

@@ -79,6 +79,11 @@ class CampaignAccounts:
                     reason TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS ledger_target ON ledger(target,at);
+                CREATE TABLE IF NOT EXISTS admin_event(
+                    operation TEXT PRIMARY KEY, kind TEXT NOT NULL,
+                    actor TEXT NOT NULL REFERENCES account(name),
+                    target TEXT NOT NULL REFERENCES account(name), at INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS time_request(
                     id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES account(name),
                     hours INTEGER NOT NULL CHECK(hours IN (5,10,20)), at INTEGER NOT NULL,
@@ -386,6 +391,30 @@ class CampaignAccounts:
                 db.execute("DELETE FROM auth WHERE account=?", (name,))
             return self._profile(db, name)
 
+    def revoke(self, token, name, operation):
+        name = normalize(name)
+        check_id(operation)
+        with self.transaction() as db:
+            actor = self._identity(db, token, admin=True)["name"]
+            target = db.execute("SELECT role FROM account WHERE name=?", (name,)).fetchone()
+            if target is None or target["role"] == "ADMIN":
+                raise Denied(403, "account_change_denied")
+            prior = db.execute(
+                "SELECT kind,actor,target FROM admin_event WHERE operation=?", (operation,)
+            ).fetchone()
+            if prior:
+                if tuple(prior) != ("revoke", actor, name):
+                    raise Denied(409, "operation_conflict")
+            else:
+                now = self.now()
+                self._settle(db, name, now, close="admin_revoked")
+                db.execute("DELETE FROM auth WHERE account=?", (name,))
+                db.execute(
+                    "INSERT INTO admin_event VALUES(?,?,?,?,?)",
+                    (operation, "revoke", actor, name, now),
+                )
+            return self._profile(db, name)
+
     def request_time(self, token, hours, operation):
         check_id(operation)
         if type(hours) is not int or hours not in (5, 10, 20):
@@ -453,6 +482,13 @@ class CampaignAccounts:
                     for row in db.execute(
                         "SELECT id,account,hours,at FROM time_request WHERE status='pending' "
                         "ORDER BY at LIMIT 100"
+                    )
+                ],
+                "events": [
+                    dict(row)
+                    for row in db.execute(
+                        "SELECT operation,kind,actor,target,at FROM admin_event "
+                        "ORDER BY rowid DESC LIMIT 30"
                     )
                 ],
             }
