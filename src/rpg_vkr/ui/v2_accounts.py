@@ -35,6 +35,12 @@ MESSAGES = {
     "password_mismatch": "Пароли не совпадают.",
     "request_pending": "Уже есть запрос на рассмотрении.",
     "admin_required": "Действие доступно администратору.",
+    "invalid_prompt": "Дополнения должны содержать текст размером до 8 КБ в UTF-8.",
+    "prompt_revision_not_found": "Редакция инструкций не найдена.",
+    "prompt_preview_failed": "Модель не завершила пробный ответ.",
+    "model_unavailable": "Мастер LM Studio недоступен.",
+    "model_queue_full": "Очередь мастера заполнена.",
+    "model_queue_timeout": "Истекло время ожидания очереди мастера.",
 }
 
 

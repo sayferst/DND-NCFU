@@ -15,14 +15,17 @@ class AccountClient:
         self.port = port
         self.token = ""
 
-    def call(self, action, **payload):
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+    def call(self, action, *, timeout=3, **payload):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         headers = {"Content-Type": "application/json"}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
         try:
             connection.request(
-                "POST", "/api/v2/accounts/" + action, json.dumps(payload).encode(), headers
+                "POST",
+                "/api/v2/accounts/" + action,
+                json.dumps(payload, ensure_ascii=False).encode(),
+                headers,
             )
             response = connection.getresponse()
             raw = response.read(256 * 1024 + 1)

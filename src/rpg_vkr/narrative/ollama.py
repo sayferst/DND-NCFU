@@ -1392,6 +1392,17 @@ class OllamaClient(QObject):
         try:
             data = json.loads(raw)
             if self.lmstudio_endpoint and kind != "models":
+                trace = (self._observing_request or {}).get("context_trace")
+                prompt = data.get("dnd_prompt_context") if isinstance(data, dict) else None
+                if self.lmstudio_relay and trace is not None and isinstance(prompt, dict):
+                    revision, characters = prompt.get("revision"), prompt.get("characters")
+                    if (
+                        isinstance(revision, str)
+                        and re.fullmatch(r"[a-f0-9]{64}", revision)
+                        and type(characters) is int
+                        and 0 < characters <= 9000
+                    ):
+                        trace["owner_prompt"] = {"revision": revision, "characters": characters}
                 completion = parse_completion(data)
                 if completion.model != model:
                     raise ValueError("LM Studio вернула другую модель.")

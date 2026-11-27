@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from rpg_vkr.build_info import VERSION
 from rpg_vkr.ui.v2_accounts import balance_text
+from rpg_vkr.ui.v2_prompts import PromptStudio
 
 GROUPS = {
     "Работа игры": (
@@ -80,6 +81,8 @@ class V2Developer(QWidget):
         self.pages = QStackedWidget()
         self.pages.addWidget(self.output)
         self.pages.addWidget(models)
+        self.prompt_studio = PromptStudio(window, self.account)
+        self.pages.addWidget(self.prompt_studio)
         self.refresh_button = QPushButton("Обновить")
         self.manage_button = QPushButton("Роль или доступ…")
         self.grant_button = QPushButton("Изменить баланс…")
@@ -126,6 +129,8 @@ class V2Developer(QWidget):
         self.overview = overview
         if overview is None:
             self.output.clear()
+            self.prompt_studio.body.clear()
+            self.prompt_studio.output.clear()
             self.pages.setCurrentIndex(0)
             self.window.developer_console.access.authorized = False
             return False
@@ -137,6 +142,9 @@ class V2Developer(QWidget):
         self.grant_button.setVisible(name == "Игровое время")
         self.request_button.setVisible(name == "Игровое время")
         self.dice_button.setVisible(name == "Механики и кубики")
+        if name == "Промпты":
+            self.pages.setCurrentWidget(self.prompt_studio)
+            return self.prompt_studio.refresh()
         self.pages.setCurrentIndex(1 if name == "Модель мастера" else 0)
         if name == "Модель мастера":
             return True
@@ -177,10 +185,6 @@ class V2Developer(QWidget):
                 "Последние вызовы": w.ollama.events[-20:],
                 "Телеметрия оборудования": "Недоступна в клиенте",
             }
-        if name == "Промпты":
-            from rpg_vkr.narrative.instructions import load_instructions
-
-            return load_instructions()
         if name == "SQL-библиотека":
             configured = os.environ.get("RPG_VKR_WORLD_LIBRARY")
             if not configured:

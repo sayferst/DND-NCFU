@@ -3,6 +3,7 @@
 import argparse
 import http.client
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from server.campaign_accounts import CampaignAccounts
 from server.gateway import Denied
+from server.prompt_revisions import PromptRevisions
 
 MODEL_ROUTE = "/api/v2/accounts/model-chat"
 MODEL_FIELDS = {
@@ -28,8 +30,9 @@ MODEL_FIELDS = {
 
 
 class ModelRelay:
-    def __init__(self, accounts, port):
+    def __init__(self, accounts, port, prompts):
         self.accounts, self.port = accounts, port
+        self.prompts = prompts
         self.queue_changed = threading.Condition()
         self.pending = {}
 
@@ -62,32 +65,105 @@ class ModelRelay:
             or payload.get("reasoning_effort", "none") != "none"
         ):
             raise Denied(400, "invalid_model_request")
+        revision, addition = self.prompts.active()
+        if revision:
+            messages = list(payload["messages"])
+            policy = "Дополнения владельца к стилю и миру игрового мастера.\n" + addition
+            if (
+                messages
+                and isinstance(messages[0], dict)
+                and messages[0].get("role") == "system"
+                and isinstance(messages[0].get("content"), str)
+            ):
+                messages[0] = messages[0] | {"content": policy + "\n\n" + messages[0]["content"]}
+            else:
+                messages.insert(0, {"role": "system", "content": policy})
+            payload = payload | {"messages": messages}
+        result = self.exchange(
+            lease,
+            payload,
+            authorize=lambda: self.accounts.require_play(token, lease),
+            on_wait=lambda waiting: self.accounts.confirmed_wait(lease, waiting),
+        )
+        result.pop("dnd_prompt_context", None)
+        if revision:
+            result["dnd_prompt_context"] = {"revision": revision, "characters": len(policy)}
+        return result
+
+    def preview_prompt(self, token, revision, model, reasoning_off):
+        if (
+            not isinstance(model, str)
+            or not re.fullmatch(r"[A-Za-z0-9_.:/~-]{1,256}", model)
+            or type(reasoning_off) is not bool
+        ):
+            raise Denied(400, "invalid_model_request")
+        name = self.prompts.authorize(token)
+        candidate = self.prompts.lookup(token, revision)
+        result = self.exchange(
+            ("prompt", name),
+            {
+                "model": model,
+                "stream": False,
+                "max_tokens": 2048,
+                "temperature": 0.4,
+                **({"reasoning_effort": "none"} if reasoning_off else {}),
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": candidate["body"]
+                        + (
+                            "\nОтвечай только двумя короткими предложениями по-русски. "
+                            "Это изолированная проба стиля, персонаж и замысел кампании неизвестны."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": "Опиши заброшенный причал. Туман, лодочный звон, рассвет.",
+                    },
+                ],
+            },
+            authorize=lambda: self.prompts.authorize(token),
+            timeout=55,
+        )
+        try:
+            choice = result["choices"][0]
+            text = choice["message"]["content"]
+            if choice["finish_reason"] != "stop" or not isinstance(text, str) or not text.strip():
+                raise ValueError("Incomplete preview")
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            raise Denied(503, "prompt_preview_failed") from exc
+        return {"revision": revision, "model": model, "text": text[:6000]}
+
+    def exchange(self, key, payload, *, authorize, on_wait=None, timeout=600):
+        authorize()
         with self.queue_changed:
-            if lease in self.pending:
+            if key in self.pending:
                 raise Denied(409, "model_request_pending")
             if len(self.pending) >= 4:
                 raise Denied(503, "model_queue_full")
-            self.pending[lease] = None
-            queued = next(iter(self.pending)) != lease
+            self.pending[key] = None
+            queued = next(iter(self.pending)) != key
         waiting = False
         try:
-            self.accounts.require_play(token, lease)
             if queued:
-                self.accounts.confirmed_wait(lease, True)
-                waiting = True
+                if on_wait:
+                    on_wait(True)
+                    waiting = True
                 deadline = time.monotonic() + 120
                 with self.queue_changed:
                     while True:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             raise Denied(503, "model_queue_timeout")
-                        if next(iter(self.pending)) == lease:
+                        if next(iter(self.pending)) == key:
                             break
                         self.queue_changed.wait(timeout=min(0.5, remaining))
-                        self.accounts.require_play(token, lease)
-                self.accounts.confirmed_wait(lease, False)
-                waiting = False
-            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=600)
+                        authorize()
+                if waiting:
+                    on_wait(False)
+                    waiting = False
+            authorize()
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
             try:
                 connection.request(
                     "POST",
@@ -100,19 +176,21 @@ class ModelRelay:
                 if response.status != 200 or len(raw) > 4 * 1024 * 1024:
                     raise Denied(503, "model_unavailable")
                 result = json.loads(raw)
-                self.accounts.require_play(token, lease)
+                if not isinstance(result, dict):
+                    raise Denied(503, "model_unavailable")
+                authorize()
                 return result
-            except (OSError, http.client.HTTPException, ValueError) as exc:
+            except (OSError, http.client.HTTPException, ValueError, RecursionError) as exc:
                 raise Denied(503, "model_unavailable") from exc
             finally:
                 connection.close()
         finally:
             try:
                 if waiting:
-                    self.accounts.confirmed_wait(lease, False)
+                    on_wait(False)
             finally:
                 with self.queue_changed:
-                    del self.pending[lease]
+                    del self.pending[key]
                     self.queue_changed.notify_all()
 
 
@@ -168,7 +246,10 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 raise Denied(400, "content_type")
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= (2 * 1024 * 1024 if model_request else 4096):
+            limit = 2 * 1024 * 1024 if model_request else 4096
+            if self.path == "/api/v2/accounts/prompt-save":
+                limit = 24 * 1024
+            if not 0 < length <= limit:
                 raise Denied(413, "request_size")
             payload = self.rfile.read(length)
             if len(payload) != length:
@@ -216,9 +297,23 @@ class AccountServer(ThreadingHTTPServer):
 
     def __init__(self, accounts, port=8765, model_port=1234):
         self.accounts = accounts
-        self.model = ModelRelay(accounts, model_port)
+        self.prompts = PromptRevisions(accounts)
+        self.model = ModelRelay(accounts, model_port, self.prompts)
         self.routes = routes(accounts)
         self.routes["model-list"] = (self.model.list_models, (), True)
+        self.routes.update(
+            {
+                "prompt-history": (self.prompts.history, (), True),
+                "prompt-revision": (self.prompts.lookup, ("revision",), True),
+                "prompt-save": (self.prompts.save, ("body",), True),
+                "prompt-activate": (self.prompts.activate, ("revision",), True),
+                "prompt-preview": (
+                    self.model.preview_prompt,
+                    ("revision", "model", "reasoning_off"),
+                    True,
+                ),
+            }
+        )
         self.slots = threading.BoundedSemaphore(16)
         super().__init__(("127.0.0.1", port), Handler)
 
