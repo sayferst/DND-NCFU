@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 
 def connect(root):
@@ -94,7 +95,7 @@ def download(root, entry, revision):
             error = type(exc).__name__ + ": " + str(exc)
             if partial.exists() and partial.stat().st_size == entry["size"]:
                 # Keep corrupt complete bytes for inspection, restart under a new partial.
-                partial.rename(partial.with_name(partial.name + f".bad-{time.time_ns()}"))
+                partial.rename(partial.with_name(partial.name + f".bad-{uuid4().hex}"))
             time.sleep(min(2**attempt, 8))
     db.execute(
         "INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)",

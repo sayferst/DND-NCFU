@@ -207,6 +207,7 @@ def test_downloader_does_not_admit_corrupt_complete_payload(tmp_path, monkeypatc
 
     monkeypatch.setattr(archive, "urlopen", lambda *_a, **_kw: Response(b"wrong"))
     monkeypatch.setattr(archive.time, "sleep", lambda _: None)
+    monkeypatch.setattr(archive.time, "time_ns", lambda: 0)
     entry = {"path": "filtered/x.jsonl", "size": 5, "oid": "0" * 40}
     assert archive.download(tmp_path, entry, "pinned") == "FAILED"
     assert not (tmp_path / "originals/filtered/x.jsonl").exists()
