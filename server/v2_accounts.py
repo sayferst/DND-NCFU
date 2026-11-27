@@ -30,9 +30,8 @@ MODEL_FIELDS = {
 class ModelRelay:
     def __init__(self, accounts, port):
         self.accounts, self.port = accounts, port
-        self.inference = threading.Lock()
-        self.pending_lock = threading.Lock()
-        self.pending = set()
+        self.queue_changed = threading.Condition()
+        self.pending = {}
 
     def list_models(self, token):
         self.accounts.profile(token)
@@ -63,25 +62,29 @@ class ModelRelay:
             or payload.get("reasoning_effort", "none") != "none"
         ):
             raise Denied(400, "invalid_model_request")
-        with self.pending_lock:
+        with self.queue_changed:
             if lease in self.pending:
                 raise Denied(409, "model_request_pending")
             if len(self.pending) >= 4:
                 raise Denied(503, "model_queue_full")
-            self.pending.add(lease)
-        locked = waiting = False
+            self.pending[lease] = None
+            queued = next(iter(self.pending)) != lease
+        waiting = False
         try:
             self.accounts.require_play(token, lease)
-            locked = self.inference.acquire(blocking=False)
-            if not locked:
-                waiting = True
+            if queued:
                 self.accounts.confirmed_wait(lease, True)
+                waiting = True
                 deadline = time.monotonic() + 120
-                while not locked and time.monotonic() < deadline:
-                    locked = self.inference.acquire(timeout=0.5)
-                    self.accounts.require_play(token, lease)
-                if not locked:
-                    raise Denied(503, "model_queue_timeout")
+                with self.queue_changed:
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise Denied(503, "model_queue_timeout")
+                        if next(iter(self.pending)) == lease:
+                            break
+                        self.queue_changed.wait(timeout=min(0.5, remaining))
+                        self.accounts.require_play(token, lease)
                 self.accounts.confirmed_wait(lease, False)
                 waiting = False
             connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=600)
@@ -108,10 +111,9 @@ class ModelRelay:
                 if waiting:
                     self.accounts.confirmed_wait(lease, False)
             finally:
-                if locked:
-                    self.inference.release()
-                with self.pending_lock:
-                    self.pending.discard(lease)
+                with self.queue_changed:
+                    del self.pending[lease]
+                    self.queue_changed.notify_all()
 
 
 def routes(accounts):

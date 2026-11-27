@@ -195,12 +195,14 @@ def test_all_developer_sections_open_for_server_admin(service, qt_app, tmp_path)
             qt_app.processEvents()
 
 
-def test_server_serializes_two_campaign_requests_and_pauses_confirmed_wait(service):
+def test_server_uses_fifo_pauses_queued_players_and_rejects_overflow(service):
     accounts, clock, admin, player = service
-    accounts.register("second", PASSWORD, PASSWORD)
-    second = accounts.login("second", PASSWORD)["token"]
-    accounts.grant(admin, "player", 100, "grant-00004", "testing")
-    accounts.grant(admin, "second", 100, "grant-00005", "testing")
+    players = {"player": player}
+    for name in ("second", "third", "fourth", "fifth"):
+        accounts.register(name, PASSWORD, PASSWORD)
+        players[name] = accounts.login(name, PASSWORD)["token"]
+    for name in players:
+        accounts.grant(admin, name, 100, f"grant-{name}", "testing")
     first_started, release = threading.Event(), threading.Event()
     requests = []
 
@@ -227,7 +229,7 @@ def test_server_serializes_two_campaign_requests_and_pauses_confirmed_wait(servi
     with (
         ThreadingHTTPServer(("127.0.0.1", 0), Model) as upstream,
         AccountServer(accounts, 0, upstream.server_port) as gateway,
-        ThreadPoolExecutor(2) as pool,
+        ThreadPoolExecutor(4) as pool,
     ):
         threads = [
             threading.Thread(target=server.serve_forever, daemon=True)
@@ -261,28 +263,35 @@ def test_server_serializes_two_campaign_requests_and_pauses_confirmed_wait(servi
                 client.call("model-list")
             client.token = player
             assert client.call("model-list") == {"models": [{"key": "gemma"}]}
-            accounts.start(player, "world-one", "lease-one")
-            accounts.start(second, "world-two", "lease-two")
-            first = pool.submit(send, player, "lease-one", "first")
+            for name, token in players.items():
+                accounts.start(token, f"world-{name}", f"lease-{name}")
+            first = pool.submit(send, player, "lease-player", "first")
             assert first_started.wait(5)
-            second_result = pool.submit(send, second, "lease-two", "second")
-            deadline = time.monotonic() + 3
-            while time.monotonic() < deadline:
-                with accounts.transaction() as db:
-                    waiting = db.execute(
-                        "SELECT waiting FROM play WHERE id='lease-two'"
-                    ).fetchone()[0]
-                if waiting:
-                    break
-                time.sleep(0.01)
-            assert waiting and requests == ["first"]
-            assert send(second, "lease-one", "forbidden") == 403
+            queued = []
+            for name in ("second", "third", "fourth"):
+                lease = f"lease-{name}"
+                queued.append(pool.submit(send, players[name], lease, name))
+                deadline = time.monotonic() + 3
+                waiting = False
+                while time.monotonic() < deadline:
+                    with accounts.transaction() as db:
+                        waiting = db.execute(
+                            "SELECT waiting FROM play WHERE id=?", (lease,)
+                        ).fetchone()[0]
+                    if waiting:
+                        break
+                    time.sleep(0.01)
+                assert waiting
+            assert requests == ["first"]
+            assert send(players["second"], "lease-player", "forbidden") == 403
+            assert send(players["fifth"], "lease-fifth", "overflow") == 503
             clock.value += 10
             assert accounts.profile(player)["remaining_ms"] == 90_000
-            assert accounts.profile(second)["remaining_ms"] == 100_000
+            for name in ("second", "third", "fourth"):
+                assert accounts.profile(players[name])["remaining_ms"] == 100_000
             release.set()
-            assert first.result(timeout=5) == second_result.result(timeout=5) == 200
-            assert requests == ["first", "second"]
+            assert [future.result(timeout=5) for future in [first, *queued]] == [200] * 4
+            assert requests == ["first", "second", "third", "fourth"]
         finally:
             release.set()
             for server in (gateway, upstream):
