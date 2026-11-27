@@ -16,6 +16,14 @@ from rpg_vkr.world_library.model_tools import catalog_tools  # noqa: E402
 ENGINE9_CATALOG_SHA256 = "863db4bdfcb71e6623cf4c68302d1d52243dab978b9dcefddcd42f743e437180"
 
 
+def json_content(content):
+    content = (content or "").strip()
+    fence = "```"
+    if content.startswith(fence + "json") and content.endswith(fence):
+        content = content[len(fence) + 4 : -len(fence)].strip()
+    return json.loads(content)
+
+
 def check_context(client, words, loaded_context, max_tokens):
     if not 1 <= words <= min(120000, loaded_context - 1024):
         raise RuntimeFailure("context_probe_too_large")
@@ -39,12 +47,8 @@ def check_context(client, words, loaded_context, max_tokens):
         max_tokens=min(max_tokens, 512),
         temperature=0.1,
     )
-    content = (result.content or "").strip()
-    fence = "```"
-    if content.startswith(fence + "json") and content.endswith(fence):
-        content = content[len(fence) + 4 : -len(fence)].strip()
     try:
-        answer = json.loads(content)
+        answer = json_content(result.content)
     except ValueError as exc:
         raise RuntimeFailure("context_probe_invalid_json") from exc
     usage = result.usage or {}
@@ -166,12 +170,14 @@ def check_catalog_suite(client, path, max_tokens):
         "role": "system",
         "content": (
             "Это проверка настоящих функций ENGINE9. Перед итогом выполни точный вызов "
-            "инструмента с заданными аргументами. После результатов верни только JSON-массив "
-            "ID из квитанций. Сохраняй порядок, без дубликатов, Markdown и других полей."
+            "инструмента с заданными аргументами. Итогом должен быть JSON-массив ID из "
+            "последней квитанции. Для catalog_lookup возьми id внутри каждого элемента matches. "
+            "Для catalog_get возьми record.id и заверни его в массив из одного элемента. "
+            'При status "no_match" верни []. Сохраняй порядок. Пиши без Markdown.'
         ),
     }
 
-    def run(name, prompt, expected_steps, expected_ids, category=""):
+    def run(name, prompt, expected_steps, expected_ids, category="", *, versioned_id=None):
         stats = {"case": name, "passed": False}
         try:
             exchange = complete_with_tools(
@@ -179,6 +185,7 @@ def check_catalog_suite(client, path, max_tokens):
                 [system, {"role": "user", "content": prompt}],
                 tools,
                 max_tokens=min(max_tokens, 2048),
+                temperature=0.0,
                 timeout=120,
             )
             steps, records = [], []
@@ -190,14 +197,27 @@ def check_catalog_suite(client, path, max_tokens):
                 steps.append((receipt["status"], [record["id"] for record in batch]))
                 records.extend(batch)
             stats["requests"] = len(exchange.responses)
-            stats["passed"] = (
+            receipt_matches = (
                 steps == expected_steps
-                and json.loads(exchange.final.content or "") == expected_ids
                 and all(record["revision"] == 1 for record in records)
                 and (not category or all(record["category"] == category for record in records))
             )
+            if receipt_matches and versioned_id is not None:
+                calls = exchange.responses[-2].tool_calls
+                receipt_matches = (
+                    len(exchange.responses) == 3
+                    and len(calls) == 1
+                    and calls[0]["function"]["name"] == "catalog_get"
+                    and json.loads(calls[0]["function"]["arguments"])
+                    == {
+                        "id": versioned_id,
+                        "revision": 1,
+                    }
+                )
+            answer_matches = json_content(exchange.final.content) == expected_ids
+            stats["passed"] = receipt_matches and answer_matches
             if not stats["passed"]:
-                stats["error"] = "unexpected_receipt_or_answer"
+                stats["error"] = "unexpected_answer" if receipt_matches else "unexpected_receipt"
         except RuntimeFailure as exc:
             stats["error"] = exc.code
         except (TypeError, ValueError):
@@ -217,11 +237,13 @@ def check_catalog_suite(client, path, max_tokens):
         )
     run(
         "read_returned_revision",
-        "Сначала выполни catalog_lookup для «Кинжал» в reference.source_equipment с limit=1. "
-        "Затем вызови catalog_get с ID и revision из результата поиска.",
+        'Сначала вызови catalog_lookup {"query":"Кинжал","category":"reference.source_equipment",'
+        '"limit":1}. Затем вызови catalog_get с id и revision из matches[0]. Итог возьми '
+        "из record.id второй квитанции в виде массива из одного элемента.",
         [("matches", [dagger]), ("match", [dagger])],
         [dagger],
         equipment,
+        versioned_id=dagger,
     )
     run(
         "missing_revision",

@@ -64,6 +64,7 @@ def complete_with_tools(
     tools: dict[str, ReadTool],
     *,
     max_tokens: int,
+    temperature: float = 0.6,
     max_rounds: int = 4,
     max_calls: int = 8,
     timeout: float | None = None,
@@ -87,7 +88,11 @@ def complete_with_tools(
         if time.monotonic() >= deadline:
             raise RuntimeFailure("tool_deadline")
         response = client.complete(
-            transcript, max_tokens=max_tokens, tools=definitions, deadline=deadline
+            transcript,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            tools=definitions,
+            deadline=deadline,
         )
         if cancelled():
             raise RuntimeFailure("cancelled")

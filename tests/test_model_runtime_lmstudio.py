@@ -104,7 +104,7 @@ def test_tool_exchange_uses_one_deadline_for_all_requests(monkeypatch):
     call = {"id": "first", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
     deadlines = []
 
-    def complete(messages, *, max_tokens, tools, deadline):
+    def complete(messages, *, max_tokens, temperature, tools, deadline):
         deadlines.append(deadline)
         clock[0] += 2
         return (
