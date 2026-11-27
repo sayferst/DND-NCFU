@@ -162,7 +162,7 @@ def test_direct_api_and_desktop_gate(service, qt_app, tmp_path, monkeypatch):
             client.call("admin")
         with pytest.raises(AccountError, match="route_not_found"):
             client.call("pause")
-        w = MainWindow(session=hero(), saves=SaveSlots(tmp_path / "saves"))
+        w = MainWindow(session=hero(), saves=SaveSlots(tmp_path / "saves"), multiline_chat=True)
         w.account_access = access = CampaignAccess(
             w, client, tmp_path / "login.dpapi", client.call("profile")
         )
@@ -180,11 +180,23 @@ def test_direct_api_and_desktop_gate(service, qt_app, tmp_path, monkeypatch):
             w._session = started()
             w._refresh_character()
             w.resume_session()
+            w.show()
+            w.activateWindow()
+            qt_app.processEvents()
             assert access.lease and accounts.profile(player)["active"]
+            lease = access.lease
+            w.open_section("Настройки")
+            assert w.tabs.tabText(w.tabs.currentIndex()) == "Настройки"
+            assert access.lease == lease
             clock.value += 3
-            w.open_section("Главное меню")
+            QTest.keyClick(w, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+            assert w.tabs.tabText(w.tabs.currentIndex()) == "Приключение"
+            assert access.lease == lease
+            QTest.keyClick(w, Qt.Key.Key_Escape)
             assert not access.lease
             assert accounts.profile(player)["remaining_ms"] == 9000
+            w.focus_journal_search()
+            assert w.tabs.tabText(w.tabs.currentIndex()) == "Главное меню"
             w.resume_session()
             clock.value += 9
             access.tick()
@@ -377,3 +389,53 @@ def test_v2_chat_keeps_line_breaks_and_submits_once(qt_app):
     assert box.text() == seen[0]
     QTest.keyClick(box, Qt.Key.Key_Down, Qt.KeyboardModifier.ControlModifier)
     assert box.text() == "Черновик"
+    box.set_send_mode(True)
+    box.setText("Первое действие.")
+    QTest.keyClick(box, Qt.Key.Key_Return)
+    box.insertPlainText("Второе действие.")
+    assert len(seen) == 1
+    QTest.keyClick(box, Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier)
+    assert seen[-1] == "Первое действие.\nВторое действие."
+
+
+def test_v2_preferences_apply_cancel_reset_and_restart(qt_app, tmp_path):
+    from rpg_vkr.ui.workspace_tools import ReadingPreferences, load_preferences
+
+    saves = SaveSlots(tmp_path / "saves")
+    window = MainWindow(saves=saves, multiline_chat=True)
+    state = window._session.to_dict()
+    try:
+        window.chat_send_mode.setCurrentIndex(1)
+        window.animation_mode.setCurrentIndex(2)
+        assert not window.action_input.ctrl_enter
+        assert window._reading_preferences.animations == 0
+        assert not window._preferences_path.exists()
+        window._cancel_reading()
+        assert window.chat_send_mode.currentIndex() == window.animation_mode.currentIndex() == 0
+        window.chat_send_mode.setCurrentIndex(1)
+        window.fullscreen_preference.setChecked(True)
+        window.autoscroll_preference.setChecked(False)
+        window.background_preference.setChecked(False)
+        window._save_reading()
+        assert window.action_input.ctrl_enter
+        assert window.fullscreen_action.isChecked()
+        assert not window.world_creation_screen.background_art
+        assert window._session.to_dict() == state
+    finally:
+        window.close()
+    restarted = MainWindow(saves=saves, multiline_chat=True)
+    try:
+        assert restarted.action_input.ctrl_enter
+        assert restarted.fullscreen_action.isChecked()
+        assert not restarted.world_creation_screen.background_art
+        assert not restarted._reading_preferences.journal_autoscroll
+        restarted._leave_fullscreen()
+        assert not restarted.fullscreen_action.isChecked()
+        restarted._reset_reading()
+        assert restarted.action_input.ctrl_enter
+        restarted._save_reading()
+        assert not restarted.action_input.ctrl_enter
+        assert load_preferences(restarted._preferences_path) == (ReadingPreferences(), "")
+    finally:
+        restarted.close()
+        qt_app.processEvents()

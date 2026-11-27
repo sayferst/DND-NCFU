@@ -136,18 +136,21 @@ class MainMenu(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        if self._scaled_size != self.size():
-            self._scaled = self.art.scaled(
-                self.size(),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
+        if self.window._reading_preferences.background_art:
+            if self._scaled_size != self.size():
+                self._scaled = self.art.scaled(
+                    self.size(),
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                self._scaled_size = self.size()
+            painter.drawPixmap(
+                (self.width() - self._scaled.width()) // 2,
+                (self.height() - self._scaled.height()) // 2,
+                self._scaled,
             )
-            self._scaled_size = self.size()
-        painter.drawPixmap(
-            (self.width() - self._scaled.width()) // 2,
-            (self.height() - self._scaled.height()) // 2,
-            self._scaled,
-        )
+        else:
+            painter.fillRect(self.rect(), QColor("#0b1720"))
         gradient = QLinearGradient(0, 0, 0, self.height())
         gradient.setColorAt(0, QColor(3, 10, 20, 15))
         gradient.setColorAt(0.5, QColor(4, 12, 20, 45))

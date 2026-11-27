@@ -34,6 +34,7 @@ class WorldCreationScreen(QWidget):
         self.atlas = QPixmap(str(resource_path("rpg_vkr/ui/assets/world-creation-atlas.png")))
         self.state = "ready"
         self.motion_enabled = True
+        self.background_art = True
         self.session = None
         self._random = random.Random()
         self._phrase_index = -1
@@ -179,7 +180,7 @@ class WorldCreationScreen(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         seconds = self.elapsed.elapsed() / 1000 if self.motion_enabled else 0
         painter.fillRect(self.rect(), QColor("#0b1720"))
-        if not self.atlas.isNull():
+        if self.background_art and not self.atlas.isNull():
             panel_height = self.atlas.height() / 3
             phase = seconds / 9
             current = int(phase) % 3

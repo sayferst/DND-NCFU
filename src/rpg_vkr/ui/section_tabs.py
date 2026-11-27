@@ -99,6 +99,8 @@ def install_section_tabs(window):
         ButtonGlow(button, window) for button in window.findChildren(QPushButton)
     ]
     window.notifications = Notifications(window)
-    window.world_creation_screen.motion_enabled = (
-        window.animation_mode.currentIndex() != 2 and not system_reduced_motion()
-    )
+    preferences = window._reading_preferences
+    screen = window.world_creation_screen
+    screen.motion_enabled = preferences.animations != 2 and not system_reduced_motion()
+    screen.timer.setInterval(100 if preferences.animations == 1 else 33)
+    screen.background_art = preferences.background_art

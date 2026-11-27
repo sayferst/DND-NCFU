@@ -387,14 +387,24 @@ class EpisodePanels:
         self.fullscreen_action.setCheckable(True)
         self.fullscreen_action.setShortcut("F11")
         self.fullscreen_action.triggered.connect(self._toggle_fullscreen)
+        if self._v2_settings:
+            self.addAction(self.fullscreen_action)
         view.addAction(self.fullscreen_action)
         for label, shortcut, callback in (
             ("Главное меню", "Ctrl+M", lambda: self.open_section("Главное меню")),
-            ("Вернуться из полного экрана", "Esc", self._leave_fullscreen),
+            (
+                "Выход из полного экрана или в меню"
+                if self._v2_settings
+                else "Вернуться из полного экрана",
+                "Esc",
+                self._leave_fullscreen,
+            ),
         ):
             action = QAction(label, self)
             action.setShortcut(shortcut)
             action.triggered.connect(callback)
+            if self._v2_settings and shortcut == "Esc":
+                self.addAction(action)
             view.addAction(action)
         self._refresh_episode_panels()
 
@@ -758,9 +768,18 @@ class EpisodePanels:
         refresh_catalog_panel(self)
 
     def _toggle_fullscreen(self, checked: bool) -> None:
-        self.showFullScreen() if checked else self.showNormal()
+        self.fullscreen_action.setChecked(checked)
+        if not self.isVisible():
+            state = self.windowState()
+            flag = Qt.WindowState.WindowFullScreen
+            self.setWindowState(state | flag if checked else state & ~flag)
+        elif checked:
+            self.showFullScreen()
+        elif self.isFullScreen():
+            self.showNormal()
 
     def _leave_fullscreen(self) -> None:
         if self.isFullScreen():
-            self.showNormal()
-        self.fullscreen_action.setChecked(False)
+            self._toggle_fullscreen(False)
+        elif self._v2_settings and self.screen_stack.currentWidget() is self.game_body:
+            self.open_section("Главное меню")

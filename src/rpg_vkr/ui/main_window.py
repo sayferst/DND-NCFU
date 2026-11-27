@@ -36,7 +36,7 @@ from rpg_vkr.ui.narrator_panel import after_action, request_chat, request_local_
 from rpg_vkr.ui.resolution_panel import install_resolution_panel
 from rpg_vkr.ui.role_journal import RoleJournal
 from rpg_vkr.ui.workspace_panel import WorkspaceActions
-from rpg_vkr.ui.workspace_tools import HistoryLineEdit, HistoryTextEdit
+from rpg_vkr.ui.workspace_tools import HistoryLineEdit, HistoryTextEdit, load_preferences
 
 
 class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
@@ -50,8 +50,11 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
     ) -> None:
         super().__init__()
         self._legacy_controls = legacy_controls
+        self._v2_settings = multiline_chat
         self._session = Session() if session is None else session
         self._saves = SaveSlots(default_save_directory()) if saves is None else saves
+        self._preferences_path = self._saves.directory.parent / "reading.json"
+        self._reading_preferences, preferences_warning = load_preferences(self._preferences_path)
         self._archive_error = ""
         self._campaign_repository = None
         self._generating_session = None
@@ -267,7 +270,7 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         note.setWordWrap(True)
 
-        self._build_workspace(play_layout, slots_group, note)
+        self._build_workspace(play_layout, slots_group, note, preferences_warning)
         self._build_episode_panels(layout)
         install_resolution_panel(self, columns)
         from rpg_vkr.ui.flash_settings import install_flash_settings
@@ -326,6 +329,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             self.open_section("Главное меню")
         elif session is None:
             self.open_section("Главное меню")
+        if self._v2_settings and self._reading_preferences.fullscreen:
+            self._toggle_fullscreen(True)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -684,6 +689,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         )
 
     def _render_journal(self) -> None:
+        scroll = self.journal.verticalScrollBar()
+        scroll_position = scroll.value()
         self.journal.hero_name = self._session.character.name
         self.journal.clear()
         if getattr(self, "_generating_session", None) is self._session:
@@ -724,8 +731,11 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
                 self.journal.append_player(turn)
             else:
                 self.journal.append_turn(turn)
-        self.journal.moveCursor(QTextCursor.MoveOperation.End)
-        self.journal.ensureCursorVisible()
+        if self._reading_preferences.journal_autoscroll:
+            self.journal.moveCursor(QTextCursor.MoveOperation.End)
+            self.journal.ensureCursorVisible()
+        else:
+            scroll.setValue(scroll_position)
         self._persist_campaign()
 
     def _append_narration(self, note) -> None:

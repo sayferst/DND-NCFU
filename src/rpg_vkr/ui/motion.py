@@ -41,8 +41,8 @@ class Motion(QObject):
     def reveal(self, widget, previous=None):
         self.stop()
         previous, self.last_page = previous or self.last_page, widget
-        mode = getattr(self.window, "animation_mode", None)
-        if (mode and mode.currentIndex() == 2) or system_reduced_motion() or not widget.isVisible():
+        mode = self.window._reading_preferences.animations
+        if mode == 2 or system_reduced_motion() or not widget.isVisible():
             return
         # Only fade a snapshot. The live page stays usable even during fast switching.
         if previous is None or previous is widget:
@@ -58,7 +58,7 @@ class Motion(QObject):
         self.overlay.setGraphicsEffect(effect)
         self.overlay.show()
         self.animation = QPropertyAnimation(effect, b"opacity", self)
-        self.animation.setDuration(100 if mode and mode.currentIndex() == 1 else DURATION_MS)
+        self.animation.setDuration(100 if mode == 1 else DURATION_MS)
         self.animation.setStartValue(0.45)
         self.animation.setEndValue(0.0)
         self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -94,13 +94,10 @@ class ButtonGlow(QObject):
         from PySide6.QtCore import QEvent
         from shiboken6 import isValid
 
-        if not all(
-            isValid(obj)
-            for obj in (self.window, self.window.animation_mode, self.glow, self.animation)
-        ):
+        if not all(isValid(obj) for obj in (self.window, self.glow, self.animation)):
             return False
 
-        mode = self.window.animation_mode.currentIndex()
+        mode = self.window._reading_preferences.animations
         if event.type() == QEvent.Type.Hide or mode == 2 or system_reduced_motion():
             self.animation.stop()
             self.glow.hide()

@@ -1,6 +1,6 @@
 """Reading, navigation and file actions for the prototype window."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QAction, QColor, QFont, QPalette, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -26,7 +26,6 @@ from rpg_vkr.ui.command_catalog import COMMAND_CATALOG
 from rpg_vkr.ui.workspace_tools import (
     ReadingPreferences,
     atomic_text,
-    load_preferences,
     save_preferences,
 )
 
@@ -34,11 +33,10 @@ from rpg_vkr.ui.workspace_tools import (
 class WorkspaceActions:
     """UI-only actions. Game rules and the three-slot format stay in their modules."""
 
-    def _build_workspace(self, play_layout, slots_group, slots_note) -> None:
-        self._preferences_path = self._saves.directory.parent / "reading.json"
+    def _build_workspace(self, play_layout, slots_group, slots_note, warning) -> None:
         self._system_palette = QPalette(self.palette())
         self._base_font = QFont(self.font())
-        preferences, warning = load_preferences(self._preferences_path)
+        preferences = self._reading_preferences
 
         inventory = QWidget()
         inventory_layout = QVBoxLayout(inventory)
@@ -150,13 +148,36 @@ class WorkspaceActions:
         self.animation_mode.setCurrentIndex(preferences.animations)
         settings_layout.addRow("Анимации интерфейса:", self.animation_mode)
         self.animation_mode.currentIndexChanged.connect(self._change_reading)
-        fullscreen = QPushButton("Переключить полный экран · F11")
-        fullscreen.clicked.connect(self._toggle_fullscreen)
-        settings_layout.addRow(fullscreen)
+        if self._v2_settings:
+            self.chat_send_mode = QComboBox()
+            self.chat_send_mode.addItems(["Enter", "Ctrl+Enter"])
+            self.chat_send_mode.setCurrentIndex(int(preferences.ctrl_enter))
+            settings_layout.addRow("Отправка сообщения", self.chat_send_mode)
+            self.fullscreen_preference = QCheckBox("Полноэкранный режим при запуске · F11")
+            self.fullscreen_preference.setChecked(preferences.fullscreen)
+            settings_layout.addRow(self.fullscreen_preference)
+            self.background_preference = QCheckBox("Фоновые изображения")
+            self.background_preference.setChecked(preferences.background_art)
+            settings_layout.addRow(self.background_preference)
+            self.autoscroll_preference = QCheckBox("Прокручивать журнал к новым сообщениям")
+            self.autoscroll_preference.setChecked(preferences.journal_autoscroll)
+            settings_layout.addRow(self.autoscroll_preference)
+            changes = QHBoxLayout()
+            apply = QPushButton("Применить")
+            apply.clicked.connect(self._save_reading)
+            changes.addWidget(apply)
+            cancel = QPushButton("Отмена")
+            cancel.clicked.connect(self._cancel_reading)
+            changes.addWidget(cancel)
+            settings_layout.addRow(changes)
+        else:
+            fullscreen = QPushButton("Переключить полный экран · F11")
+            fullscreen.clicked.connect(self._toggle_fullscreen)
+            settings_layout.addRow(fullscreen)
         reset = QPushButton("Вернуть стандартные настройки")
         reset.clicked.connect(self._reset_reading)
         settings_layout.addRow(reset)
-        self.preferences_status = QLabel(warning or "Настройки чтения не меняют игровые ячейки.")
+        self.preferences_status = QLabel(warning)
         self.preferences_status.setWordWrap(True)
         settings_layout.addRow(self.preferences_status)
         self.api_settings_button = QPushButton("API и подключения · admin")
@@ -178,6 +199,17 @@ class WorkspaceActions:
         self.bold_text.toggled.connect(self._change_reading)
         self.font_size.valueChanged.connect(self._change_reading)
         self.theme_choice.currentTextChanged.connect(self._change_reading)
+        if self._v2_settings:
+            for widget in (
+                self.chat_send_mode,
+                self.fullscreen_preference,
+                self.background_preference,
+                self.autoscroll_preference,
+            ):
+                if isinstance(widget, QComboBox):
+                    widget.currentIndexChanged.connect(self._change_reading)
+                else:
+                    widget.toggled.connect(self._change_reading)
         self._apply_reading(preferences)
 
         search = QHBoxLayout()
@@ -206,6 +238,8 @@ class WorkspaceActions:
             action = QAction(label, self)
             action.setShortcut(shortcut)
             action.triggered.connect(callback)
+            if self._v2_settings and shortcut == "Ctrl+F":
+                self.addAction(action)
             file_menu.addAction(action)
         self._rebuild_history()
         self._refresh_workspace()
@@ -302,7 +336,9 @@ class WorkspaceActions:
         return choices.get(selected) if accepted else None
 
     def focus_journal_search(self) -> None:
-        self.tabs.setCurrentIndex(0)
+        self.open_section("Приключение")
+        if self.tabs.currentIndex() != 0 or self.screen_stack.currentWidget() is not self.game_body:
+            return
         self.journal_search.setFocus()
         self.journal_search.selectAll()
 
@@ -359,6 +395,13 @@ class WorkspaceActions:
         )
 
     def _apply_reading(self, preferences: ReadingPreferences) -> None:
+        if self._v2_settings:
+            self.action_input.set_send_mode(preferences.ctrl_enter)
+            if hasattr(self, "notifications"):
+                self.notifications.menu.update()
+            if hasattr(self, "world_creation_screen"):
+                self.world_creation_screen.background_art = preferences.background_art
+                self.world_creation_screen.update()
         font = QFont(self._base_font)
         font.setPointSize(preferences.font_size)
         font.setBold(preferences.bold_text)
@@ -421,15 +464,55 @@ class WorkspaceActions:
         if hasattr(self, "combat_targets"):
             self._refresh_episode_panels()
 
-    def _change_reading(self) -> None:
-        preferences = ReadingPreferences(
-            self.font_size.value(),
-            self.theme_choice.currentText(),
-            self.bold_text.isChecked(),
-            self.animation_mode.currentIndex(),
-            self.journal_theme_choice.currentText(),
-            dict(self._journal_color_overrides),
+    def _reading_draft(self) -> ReadingPreferences:
+        from dataclasses import replace
+
+        preferences = replace(
+            self._reading_preferences,
+            font_size=self.font_size.value(),
+            theme=self.theme_choice.currentText(),
+            bold_text=self.bold_text.isChecked(),
+            animations=self.animation_mode.currentIndex(),
+            journal_theme=self.journal_theme_choice.currentText(),
+            journal_colors=dict(self._journal_color_overrides),
         )
+        if self._v2_settings:
+            preferences = replace(
+                preferences,
+                ctrl_enter=self.chat_send_mode.currentIndex() == 1,
+                journal_autoscroll=self.autoscroll_preference.isChecked(),
+                fullscreen=self.fullscreen_preference.isChecked(),
+                background_art=self.background_preference.isChecked(),
+            )
+        return preferences
+
+    def _change_reading(self) -> None:
+        if self._v2_settings:
+            from rpg_vkr.ui.journal_colors import journal_palette
+
+            draft = self._reading_draft()
+            colors = journal_palette(draft.journal_theme, draft.journal_colors)
+            self.journal_preview.set_journal_palette(colors)
+            for role, button in self.journal_color_buttons.items():
+                button.setText(button.text().split(" · ")[0] + " · " + colors[role])
+            self.preferences_status.setText(
+                "Есть неприменённые изменения." if draft != self._reading_preferences else ""
+            )
+            return
+        self._save_reading()
+
+    def _save_reading(self) -> None:
+        preferences = self._reading_draft()
+        saved = True
+        try:
+            save_preferences(self._preferences_path, preferences)
+        except OSError:
+            saved = False
+            if self._v2_settings:
+                self.preferences_status.setText("Не удалось сохранить настройки.")
+                return
+        previous = self._reading_preferences
+        self._reading_preferences = preferences
         if hasattr(self, "motion"):
             self.motion.stop()
             for glow in self.button_glows:
@@ -447,32 +530,52 @@ class WorkspaceActions:
                 screen.timer.stop()
             screen.update()
         self._apply_reading(preferences)
-        try:
-            save_preferences(self._preferences_path, preferences)
-        except OSError:
+        if self._v2_settings and preferences.fullscreen != previous.fullscreen:
+            self._toggle_fullscreen(preferences.fullscreen)
+        if not saved:
             self.preferences_status.setText(
                 "Настройки применены, но не сохранены: нет доступа к файлу."
             )
         else:
-            self.preferences_status.setText("Настройки чтения сохранены отдельно от сессии.")
+            self.preferences_status.setText("Настройки сохранены.")
 
     def _reset_reading(self) -> None:
-        self.journal_theme_choice.blockSignals(True)
-        self.journal_theme_choice.setCurrentText("Тёмное фэнтези")
-        self.journal_theme_choice.blockSignals(False)
-        self._journal_color_overrides = {}
-        self.font_size.blockSignals(True)
-        self.theme_choice.blockSignals(True)
-        self.font_size.setValue(13)
-        self.bold_text.blockSignals(True)
-        self.bold_text.setChecked(True)
-        self.bold_text.blockSignals(False)
-        self.theme_choice.setCurrentText("Системная")
-        self.animation_mode.blockSignals(True)
-        self.animation_mode.setCurrentIndex(0)
-        self.animation_mode.blockSignals(False)
-        self.font_size.blockSignals(False)
-        self.theme_choice.blockSignals(False)
+        self._set_reading_draft(ReadingPreferences())
+
+    def _cancel_reading(self) -> None:
+        self._set_reading_draft(self._reading_preferences)
+
+    def _set_reading_draft(self, preferences: ReadingPreferences) -> None:
+        widgets = [
+            self.journal_theme_choice,
+            self.font_size,
+            self.theme_choice,
+            self.bold_text,
+            self.animation_mode,
+        ]
+        if self._v2_settings:
+            widgets.extend(
+                (
+                    self.chat_send_mode,
+                    self.fullscreen_preference,
+                    self.background_preference,
+                    self.autoscroll_preference,
+                )
+            )
+        blockers = [QSignalBlocker(widget) for widget in widgets]
+        self.journal_theme_choice.setCurrentText(preferences.journal_theme)
+        self._journal_color_overrides = dict(preferences.journal_colors)
+        self.font_size.setValue(preferences.font_size)
+        self.bold_text.setChecked(preferences.bold_text)
+        self.theme_choice.setCurrentText(preferences.theme)
+        self.animation_mode.setCurrentIndex(preferences.animations)
+        if self._v2_settings:
+            self.chat_send_mode.setCurrentIndex(int(preferences.ctrl_enter))
+            self.fullscreen_preference.setChecked(preferences.fullscreen)
+            self.background_preference.setChecked(preferences.background_art)
+            self.autoscroll_preference.setChecked(preferences.journal_autoscroll)
+        for blocker in blockers:
+            blocker.unblock()
         self._change_reading()
 
     def _change_journal_theme(self):

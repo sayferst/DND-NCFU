@@ -2,7 +2,7 @@
 
 import json
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -19,6 +19,10 @@ class ReadingPreferences:
     animations: int = 0
     journal_theme: str = "Тёмное фэнтези"
     journal_colors: dict = field(default_factory=dict)
+    ctrl_enter: bool = False
+    journal_autoscroll: bool = True
+    fullscreen: bool = False
+    background_art: bool = True
 
     def __post_init__(self) -> None:
         from rpg_vkr.ui.journal_colors import journal_palette
@@ -30,6 +34,16 @@ class ReadingPreferences:
             raise ValueError("Размер шрифта должен быть от 9 до 20.")
         if type(self.bold_text) is not bool:
             raise ValueError("Жирность текста должна быть булевым значением.")
+        if any(
+            type(value) is not bool
+            for value in (
+                self.ctrl_enter,
+                self.journal_autoscroll,
+                self.fullscreen,
+                self.background_art,
+            )
+        ):
+            raise ValueError("Неизвестное значение настроек интерфейса.")
         if self.theme not in ("Системная", "Светлая", "Тёмная"):
             raise ValueError("Неизвестная тема.")
 
@@ -58,7 +72,9 @@ def load_preferences(path: Path) -> tuple[ReadingPreferences, str]:
         if path.stat().st_size > 4096:
             raise ValueError("Файл настроек слишком большой.")
         data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or set(data) not in (
+        if not isinstance(data, dict) or set(data).difference(
+            {"ctrl_enter", "journal_autoscroll", "fullscreen", "background_art"}
+        ) not in (
             {"font_size", "theme"},
             {"font_size", "theme", "bold_text"},
             {"font_size", "theme", "bold_text", "animations"},
@@ -67,9 +83,7 @@ def load_preferences(path: Path) -> tuple[ReadingPreferences, str]:
             raise ValueError("Неверный формат настроек.")
         preferences = ReadingPreferences(**data)
         if "bold_text" not in data:
-            preferences = ReadingPreferences(
-                min(20, preferences.font_size + 2), preferences.theme, True
-            )
+            preferences = replace(preferences, font_size=min(20, preferences.font_size + 2))
         return preferences, ""
     except FileNotFoundError:
         return ReadingPreferences(), ""
@@ -123,8 +137,17 @@ class HistoryTextEdit(QPlainTextEdit, ActionHistory):
         self.set_history([])
         self.setMaximumHeight(100)
         self.setMinimumHeight(55)
-        self.setToolTip("Enter — отправить · Shift+Enter — новая строка · Ctrl+↑/↓ — история")
+        self.set_send_mode(False)
         self.textChanged.connect(self.limit)
+
+    def set_send_mode(self, ctrl_enter: bool) -> None:
+        self.ctrl_enter = ctrl_enter
+        keys = (
+            "Ctrl+Enter — отправить · Enter — новая строка"
+            if ctrl_enter
+            else ("Enter — отправить · Shift+Enter — новая строка")
+        )
+        self.setToolTip(f"{keys} · Ctrl+↑/↓ — история")
 
     def text(self):
         return self.toPlainText()
@@ -143,12 +166,16 @@ class HistoryTextEdit(QPlainTextEdit, ActionHistory):
             self.setText(text)
 
     def keyPressEvent(self, event):
-        if (
-            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-            and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier
-        ):
-            self.returnPressed.emit()
-            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+            send_modifier = (
+                Qt.KeyboardModifier.ControlModifier
+                if self.ctrl_enter
+                else (Qt.KeyboardModifier.NoModifier)
+            )
+            if modifiers == send_modifier:
+                self.returnPressed.emit()
+                return
         if (
             event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)
             and event.modifiers() == Qt.KeyboardModifier.ControlModifier
