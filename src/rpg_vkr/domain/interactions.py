@@ -254,13 +254,13 @@ class InteractiveWorld:
             ),
         )
 
-    def with_discovered_places(self, new_places, split=None, positions=()):
+    def with_discovered_places(self, new_places, split=None, positions=(), *, constructed=False):
         graph = self.spatial
         if (split is not None or positions) and graph is None:
             raise ValueError("Разделение и координаты требуют пространственного мира.")
         if graph is not None:
             surveyed = {s.place for s in graph.surveys}
-            if any(p.parent in surveyed for p in new_places):
+            if not constructed and any(p.parent in surveyed for p in new_places):
                 raise ValueError("Обследованная территория не допускает заднего числа.")
             edges = tuple(
                 Route(

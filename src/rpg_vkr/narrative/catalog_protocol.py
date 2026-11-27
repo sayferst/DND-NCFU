@@ -38,6 +38,11 @@ def validate_proposal(value, plan, state):
         raise ValueError("Неверные параметры игрового действия.")
     if command == "overcast" and args.get("payment") not in ("hp", "exhaustion"):
         raise ValueError("Нужен явный выбор цены перерасхода.")
+    if command == "construct" and (
+        not isinstance(args["blueprint"], str)
+        or args["blueprint"] not in actions.get("construction", {})
+    ):
+        raise ValueError("Этот строительный проект недоступен.")
     if command == "attempt":
         if not actions.get("attempt_plans"):
             raise ValueError("Свободные планы не включены для этой кампании.")
@@ -98,13 +103,15 @@ def planning_context(session, query=""):
         ]
 
     scene = session.interaction_state()
+    destinations = set(scene.neighbors())
     result = {
         "commands": sorted(
             (
                 COMMANDS
                 if s.get("catalog_revision") == 3
-                else COMMANDS - {"flee", "first_aid", "contract", "faction"}
+                else COMMANDS - {"flee", "first_aid", "contract", "faction", "construct"}
             )
+            - ({"construct"} if scene.spatial is None else set())
             - ({"attempt"} if s.get("free_action_policy") != 1 else set())
             | (set(OWNER_PARAMETERS) if s.get("owner_rules_policy") == 1 else set())
         ),
@@ -139,9 +146,7 @@ def planning_context(session, query=""):
             [r["id"] for r in catalog.available("material", lv) if r["process"] == 0]
         ),
         "destinations": [
-            {"id": p.id, "name": p.name}
-            for p in scene.places
-            if p.parent == scene.current or scene.place().parent == p.id
+            {"id": p.id, "name": p.name} for p in scene.places if p.id in destinations
         ],
         **(
             {
@@ -173,6 +178,14 @@ def planning_context(session, query=""):
             else {}
         ),
     }
+    if "construct" in result["commands"]:
+        from rpg_vkr.domain.construction import BLUEPRINTS
+
+        result["construction"] = {
+            id: {key: spec[key] for key in ("name", "minutes", "materials")}
+            for id, spec in BLUEPRINTS.items()
+        }
+        result["construction_projects"] = (s.get("living_world") or {}).get("construction", {})
     if session.catalog:
         definitions = {d.id: d for d in session.catalog.definitions}
         things = {t.id: t for t in scene.things}
@@ -261,6 +274,7 @@ GUIDE = (
     "Не назначай DC, свойства материалов, урон, награды или успешность. "
     "При наличии catalog_actions используй для магии, ремесла, добычи, боя, предметов, "
     "исследования и изучения поле gameplay:{command,args}. command — только из commands; "
+    "для строительства используй construct с args:{blueprint} из construction. "
     'ID бери из текущего состояния. Например gameplay:{"command":"cast",'
     '"args":{"spell":"light","target":"hero"}}. '
     "Неизученные техники требуют research:{entry:ID}; "
@@ -291,6 +305,7 @@ def describe_proposal(session, proposal):
         "repair": "Отремонтировать",
         "research": "Изучить",
         "gather": "Добыть сырьё",
+        "construct": "Начать строительство",
         "equip": "Изменить снаряжение",
         "rest": "Отдохнуть",
         "wait": "Подождать",
@@ -323,6 +338,12 @@ def describe_proposal(session, proposal):
     names["hero"] = "Герой"
     names.update({q["id"]: q["title"] for q in public_contracts(session)})
     names.update({k: f["name"] for k, f in session.gameplay.get("known_factions", {}).items()})
+    if proposal["command"] == "construct":
+        from rpg_vkr.domain.construction import BLUEPRINTS
+
+        spec = BLUEPRINTS[proposal["args"]["blueprint"]]
+        cargo = ", ".join(f"{names[id]} ×{amount}" for id, amount in spec["materials"].items())
+        return f"Начать «{spec['name']}». Материалы · {cargo}. Срок · {spec['minutes']} мин."
     operations = {
         "accept": "принять",
         "complete": "сдать добытое",

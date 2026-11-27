@@ -20,6 +20,7 @@ PARAMETERS = {
     "repair": ({"item", "recipe"}, {"item"}),
     "research": ({"entry", "teacher"}, {"entry"}),
     "gather": ({"material", "quantity"}, {"material", "quantity"}),
+    "construct": ({"blueprint"}, {"blueprint"}),
     "equip": ({"item"}, {"item"}),
     "rest": (set(), set()),
     "wait": ({"minutes"}, {"minutes"}),
@@ -157,6 +158,7 @@ def perform(e, command, args):
         "manufacture",
         "repair",
         "gather",
+        "construct",
         "buy",
         "sell",
         "trade_world",
@@ -213,6 +215,10 @@ def perform(e, command, args):
             e.state[field].append(entry["id"])
             e.award("learn:" + entry["id"], 10)
         e.text.append(("Изучено: " if success else "Опыт не удался: ") + entry["name"])
+    elif command == "construct":
+        from rpg_vkr.domain.construction import schedule
+
+        schedule(e, args["blueprint"])
     elif command == "gather":
         from rpg_vkr.domain.catalog_engine import RAW
 

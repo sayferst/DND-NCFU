@@ -510,9 +510,23 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
                 self.known_places.setItem(row, 1, details)
             if geography:
                 self.known_places.resizeRowsToContents()
-            self.map_location.setText(
+            location = (
                 "Мир ещё не создан." if draft else "Вы здесь: " + self._session.current_place_name
             )
+            if not draft and self._session.gameplay:
+                from rpg_vkr.domain.construction import BLUEPRINTS
+
+                gameplay = self._session.gameplay
+                projects = (gameplay.get("living_world") or {}).get("construction", {})
+                for project in projects.values():
+                    if (
+                        project["status"] == "building"
+                        and project["parent"] == self._session.current_place_id
+                    ):
+                        name = BLUEPRINTS[project["blueprint"]]["name"]
+                        remaining = project["finish"] - gameplay["minute"]
+                        location += f"\n{name} · осталось {remaining} игровых мин."
+            self.map_location.setText(location)
         if hasattr(self, "world_start_status"):
             from rpg_vkr.ui.adventure_panel import refresh_world_start
 

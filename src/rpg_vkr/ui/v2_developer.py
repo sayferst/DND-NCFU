@@ -206,12 +206,20 @@ class V2Developer(QWidget):
         session = repo.load(identity) if identity and repo else w._session
         scene = session.interaction_state()
         if name == "Генерация мира":
+            from rpg_vkr.domain.genesis import STAGES
+
             seed = session.chronicle.seed if session.chronicle else None
+            draft = session.progress.enabled and not session.turns and not seed
+            saved = len(repo.generation_stages(session)) if repo and draft else 0
+            completed = len(STAGES) if seed and seed.canon else saved
             return {
                 "Мир создан": bool(seed),
                 "Источник": seed.source if seed else None,
                 "Пожелания": session.campaign.world_brief,
                 "Подтверждённые места": len(scene.places) if seed else 0,
+                "Подтверждённые этапы": list(STAGES[:completed]),
+                "Следующий этап": STAGES[completed] if draft and completed < len(STAGES) else None,
+                "Редакция канона": seed.canon["revision"] if seed and seed.canon else None,
             }
         if name == "Пространственный граф":
             geography = repo.geography(repo.identity(session)) if repo else None
@@ -224,7 +232,32 @@ class V2Developer(QWidget):
                 "Маршруты": scene.to_dict().get("spatial", {}).get("routes", []),
             }
         if name == "NPC":
-            return [asdict(a) for a in scene.actor_refs]
+            gameplay = session.gameplay or {}
+            living = gameplay.get("living_world") or {}
+            residents = living.get("residents", {})
+            people = living.get("society", {}).get("people", {})
+            entities = {e.id: e for e in session.catalog.entities} if session.catalog else {}
+            definitions = {d.id: d for d in session.catalog.definitions} if session.catalog else {}
+            result = []
+            for actor in scene.actor_refs:
+                entity = entities.get(actor.id)
+                spec = definitions.get(entity.definition_id) if entity else None
+                facts = (entity.state or {}) if entity else {}
+                result.append(
+                    {
+                        **asdict(actor),
+                        "Состояние": facts.get("life"),
+                        "Цели": spec.properties.get("goals", []) if spec else [],
+                        "Расписание": {
+                            key: val
+                            for key, val in residents.get(actor.id, {}).items()
+                            if key in {"home", "work"}
+                        },
+                        "Маршрут": people.get(actor.id, {}).get("route"),
+                        "Отношения": facts.get("relations", {}),
+                    }
+                )
+            return result
         if name == "Память кампаний":
             return {
                 "Записанные факты": [asdict(n) for n in session.chronicle.memories]
@@ -235,7 +268,17 @@ class V2Developer(QWidget):
                 else [],
             }
         if name == "События и конфликты":
-            return {"Бой": session.combat.to_dict(), "Ходы": len(session.turns)}
+            living = (session.gameplay or {}).get("living_world") or {}
+            seed = session.chronicle.seed if session.chronicle else None
+            return {
+                "Бой": session.combat.to_dict(),
+                "Ходы": len(session.turns),
+                "Строительство": living.get("construction", {}),
+                "Подтверждённые события": living.get("society", {}).get("ledger", [])[-20:],
+                "Запланированные конфликты": seed.canon["stages"][4]["conflicts"]
+                if seed and seed.canon
+                else [],
+            }
         return {
             "Кампания": session.campaign.world_id,
             "Полученные ответы": repo.model_stats(session) if repo else [],

@@ -59,6 +59,54 @@ def test_npc_routes_share_the_campaigns_one_way_geography():
         assert route(engine, "path", "pier") is None
 
 
+def test_construction_spends_materials_and_finishes_once_after_save():
+    from rpg_vkr.domain.construction import BLUEPRINTS
+    from rpg_vkr.domain.interactions import Step, WorldPlan
+
+    session = started(one_way=True)
+    session.submit_interaction("обследую пристань", WorldPlan((Step("survey", "pier"),)))
+    original_survey = session.interactive_world.spatial.surveys
+    before = session.to_dict(), session.dice.checkpoint()
+    with pytest.raises(ValueError, match="Недостаточно материала"):
+        act(session, "construct", blueprint="way_shrine")
+    assert (session.to_dict(), session.dice.checkpoint()) == before
+    material_cost = BLUEPRINTS["way_shrine"]["materials"]
+
+    def count(material):
+        return sum(
+            row["quantity"]
+            for row in session.gameplay["items"]
+            if row.get("template") == material and row["owner"] == "hero"
+        )
+
+    for material, amount in material_cost.items():
+        for _ in range(3):
+            if count(material) >= amount:
+                break
+            act(session, "gather", material=material, quantity=amount)
+        assert count(material) >= amount
+    inventories = {material: count(material) for material in material_cost}
+    act(session, "construct", blueprint="way_shrine")
+    assert all(
+        count(material) == inventories[material] - cost for material, cost in material_cost.items()
+    )
+    ((id, project),) = session.gameplay["living_world"]["construction"].items()
+    assert project["status"] == "building"
+    assert id not in {p.id for p in session.interactive_world.places}
+
+    session = Session.from_dict(session.to_dict())
+    act(session, "wait", minutes=project["finish"] - session.gameplay["minute"] - 1)
+    assert id not in {p.id for p in session.interactive_world.places}
+    act(session, "wait", minutes=1)
+    assert session.interactive_world.place(id).parent == "pier"
+    assert id in session.interaction_state().neighbors()
+    assert session.interactive_world.spatial.surveys == original_survey
+    assert session.gameplay["living_world"]["construction"][id]["status"] == "completed"
+    act(session, "wait", minutes=60)
+    assert sum(p.id == id for p in session.interactive_world.places) == 1
+    assert Session.from_dict(session.to_dict()).to_dict() == session.to_dict()
+
+
 def test_data_three_rebuilds_without_rewriting_published_data():
     import hashlib
 

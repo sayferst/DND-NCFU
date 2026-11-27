@@ -347,6 +347,10 @@ def apply_legacy_event(e, row, place=None):
 
 
 def advance_world(e, start, end):
+    if e.state["living_world"].get("construction"):
+        from rpg_vkr.domain.construction import complete_due
+
+        complete_due(e, end)
     w = initialize(e)
     if e.state.get("catalog_revision") == 3:
         from rpg_vkr.domain.society import advance as advance_society
