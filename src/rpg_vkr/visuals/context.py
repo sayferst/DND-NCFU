@@ -120,7 +120,7 @@ def scene_target(session, *, event=None):
                 if hasattr(after, "actor_refs"):
                     historical = after
         if historical is not None:
-            ids = {a.id for a in historical.actor_refs if a.place == historical.current}
+            ids = {a.id for a in historical.actor_refs if a.present_at(historical.current)}
             ids.add(historical.current)
             ids.update(
                 t.id

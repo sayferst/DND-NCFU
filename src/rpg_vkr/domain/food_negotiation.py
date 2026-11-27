@@ -19,7 +19,7 @@ def execute(e, args):
     here = [
         id
         for id, ref in e.refs.items()
-        if ref.place == e.scene.current and e.hp(id) > 0 and id in w["residents"]
+        if ref.present_at(e.scene.current) and e.hp(id) > 0 and id in w["residents"]
     ]
     guards = [id for id in here if w["residents"][id]["job"] == "guard"]
     civilians = [id for id in here if id not in guards]
@@ -162,7 +162,7 @@ def disclose_terms(e):
     people = [
         id
         for id, ref in e.refs.items()
-        if ref.place == e.scene.current and id in residents and e.hp(id) > 0
+        if ref.present_at(e.scene.current) and id in residents and e.hp(id) > 0
     ]
     if not people:
         raise ValueError("Здесь нет участников распределения.")

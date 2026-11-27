@@ -432,7 +432,7 @@ class Session:
 
     def actor_is_here(self, actor_id):
         if not any(
-            a.id == actor_id and a.place == self.current_place_id
+            a.id == actor_id and a.present_at(self.current_place_id)
             for a in self.interaction_state().actor_refs
         ):
             return False
@@ -2674,7 +2674,7 @@ class Session:
                     interactive
                     and turn.scene.proposal.focus_id
                     and not any(
-                        a.id == turn.scene.proposal.focus_id and a.place == interactive.current
+                        a.id == turn.scene.proposal.focus_id and a.present_at(interactive.current)
                         for a in interactive.actor_refs
                     )
                 ):

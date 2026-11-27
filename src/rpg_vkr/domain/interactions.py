@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from rpg_vkr.domain.character import AbilityCheck, resolve_ability_check
 from rpg_vkr.domain.combat import ACTORS
 from rpg_vkr.domain.dice import D20Roll
-from rpg_vkr.domain.spatial import Position, Route, RouteSplit, SpatialMap, Survey, Travel
+from rpg_vkr.domain.spatial import Journey, Position, Route, RouteSplit, SpatialMap, Survey, Travel
 from rpg_vkr.domain.world import LOCATIONS
 
 
@@ -80,11 +80,33 @@ class ActorRef:
     id: str
     name: str
     place: str
+    journey: Journey | None = None
 
     def __post_init__(self):
         identifier(self.id)
         identifier(self.place)
         label(self.name, 100)
+        if self.journey is not None and (
+            not isinstance(self.journey, Journey) or self.journey.origin != self.place
+        ):
+            raise ValueError("Последнее место NPC не совпадает с началом поездки.")
+
+    def present_at(self, place):
+        return self.journey is None and self.place == place
+
+    def to_dict(self):
+        value = asdict(self)
+        if self.journey is None:
+            value.pop("journey")
+        return value
+
+    @classmethod
+    def from_dict(cls, value):
+        if not isinstance(value, dict):
+            raise ValueError("Неверный снимок местоположения NPC.")
+        if "journey" in value:
+            value = value | {"journey": Journey(**value["journey"])}
+        return cls(**value)
 
 
 @dataclass(frozen=True)
@@ -131,6 +153,19 @@ class InteractiveWorld:
             a.place not in places for a in actors.values()
         ):
             raise ValueError("Неверное размещение существ.")
+        journeys = [a.journey for a in actors.values() if a.journey is not None]
+        if journeys:
+            routes = (
+                {r.id: r for r in self.spatial.routes}
+                if self.spatial and self.spatial.timed_travel
+                else {}
+            )
+            if any(
+                journey.route_id not in routes
+                or not routes[journey.route_id].connects(journey.origin, journey.destination)
+                for journey in journeys
+            ):
+                raise ValueError("Поездка NPC не соответствует сохранённому маршруту.")
         if len(places) != len(self.places) or len(things) != len(self.things):
             raise ValueError("Повторный идентификатор объекта.")
         if set(places) & (set(things) | set(actors) | {"hero"}) or set(things) & (
@@ -198,7 +233,7 @@ class InteractiveWorld:
         return (
             holder == "hero"
             or holder == self.current
-            or any(a.id == holder and a.place == self.current for a in self.actor_refs)
+            or any(a.id == holder and a.present_at(self.current) for a in self.actor_refs)
         )
 
     def carried(self):
@@ -293,7 +328,7 @@ class InteractiveWorld:
             "place": asdict(self.place()),
             "places": [asdict(p) for p in self.places],
             "objects": [self.thing_dict(t) | {"available_here": self.here(t)} for t in self.things],
-            "actors_here": [a.id for a in self.actor_refs if a.place == self.current],
+            "actors_here": [a.id for a in self.actor_refs if a.present_at(self.current)],
         }
         if self.spatial is not None:
             reachable = set(self.neighbors())
@@ -315,6 +350,8 @@ class InteractiveWorld:
         value["things"] = [self.thing_dict(t) for t in self.things]
         if self.version == "interactive-world-1":
             value.pop("actors")
+        else:
+            value["actors"] = tuple(actor.to_dict() for actor in self.actors)
         if self.spatial is None:
             value.pop("spatial")
         else:
@@ -339,7 +376,7 @@ class InteractiveWorld:
             tuple(Place(**p) for p in data["places"]),
             tuple(Thing(**t) for t in data["things"]),
             data["version"],
-            tuple(ActorRef(**a) for a in data.get("actors", ())),
+            tuple(ActorRef.from_dict(a) for a in data.get("actors", ())),
             SpatialMap.from_dict(data["spatial"]) if "spatial" in data else None,
         )
 
@@ -563,23 +600,26 @@ def apply_plan(before, plan, *, check_succeeded=True, turn_index=1):
                 messages.append(item.name + " уже при вас.")
                 continue
             guarded = any(a.id == held for a in state.actor_refs) or any(
-                a.id in {item.owner, "guard"} and a.place == state.current for a in state.actor_refs
+                a.id in {item.owner, "guard"} and a.present_at(state.current)
+                for a in state.actor_refs
             )
             if held != "hero" and item.owner and item.owner != "hero" and guarded:
                 if not risky:
                     stopped_state, stopped_messages, stopped_index = state, tuple(messages), index
                     stopped_witnesses = tuple(
-                        a.id for a in state.actor_refs if a.place == state.current
+                        a.id for a in state.actor_refs if a.present_at(state.current)
                     )
                 risky = True
-                witnesses.update(a.id for a in state.actor_refs if a.place == state.current)
+                witnesses.update(a.id for a in state.actor_refs if a.present_at(state.current))
             destination = "hero"
         else:
             if held != "hero":
                 raise ValueError("Нельзя выбросить или переложить предмет, которого у вас нет.")
             destination = state.current if step.op == "drop" else step.destination
             if step.op == "give" and (
-                not any(a.id == destination and a.place == state.current for a in state.actor_refs)
+                not any(
+                    a.id == destination and a.present_at(state.current) for a in state.actor_refs
+                )
             ):
                 raise ValueError("Получателя здесь нет.")
             if step.op == "put" and (

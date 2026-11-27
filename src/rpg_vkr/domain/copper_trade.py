@@ -54,7 +54,7 @@ def transact_copper(
     if type(coefficient) is not int or not 100 <= coefficient <= 120:
         raise ValueError("Неверный рыночный коэффициент.")
     owner = merchant(catalog, merchant_id)
-    if not any(a.id == merchant_id and a.place == scene.current for a in scene.actor_refs):
+    if not any(a.id == merchant_id and a.present_at(scene.current) for a in scene.actor_refs):
         raise ValueError("Торговца нет рядом.")
     scene = activate(scene, world, catalog, aliases)
     item = next((t for t in scene.things if t.id == item_id), None)

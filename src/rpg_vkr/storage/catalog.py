@@ -5,6 +5,7 @@ import os
 import sqlite3
 import tempfile
 from contextlib import closing
+from dataclasses import asdict
 from pathlib import Path
 
 from rpg_vkr.domain.catalog import CATEGORIES, Definition, effective_properties, seed_catalog
@@ -197,6 +198,8 @@ def live_records(session):
         for a in session.interactive_world.actor_refs:
             if a.id in records:
                 records[a.id]["parent_id"] = a.place
+                if a.journey:
+                    records[a.id]["state"] = records[a.id]["state"] | {"journey": asdict(a.journey)}
         for t in session.interactive_world.things:
             from rpg_vkr.domain.resources import RESOURCE_TYPES
 

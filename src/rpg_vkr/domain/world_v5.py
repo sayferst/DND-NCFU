@@ -199,7 +199,7 @@ def advance(state, catalog, scene):
             world["observed"].pop(id, None)
             continue
         if (
-            ref.place == scene.current
+            ref.present_at(scene.current)
             and id not in engaged
             and (entities[id].state or {}).get("hp", 1) > 0
         ):

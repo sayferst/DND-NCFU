@@ -163,7 +163,7 @@ def apply(engine, effect, target, record):
             values = [
                 a.id
                 for a in engine.scene.actor_refs
-                if a.place == engine.scene.current and engine.hp(a.id) > 0
+                if a.present_at(engine.scene.current) and engine.hp(a.id) > 0
             ]
         elif op == "reveal_nodes":
             values = [

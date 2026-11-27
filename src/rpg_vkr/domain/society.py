@@ -8,6 +8,7 @@ from rpg_vkr.domain import game_catalog as content
 from rpg_vkr.domain.catalog import Definition, Entity
 from rpg_vkr.domain.causal_world import BIOMES
 from rpg_vkr.domain.interactions import ActorRef, identifier, label
+from rpg_vkr.domain.spatial import Journey
 
 JOBS = {
     "miner": "mat_0_0",
@@ -133,7 +134,7 @@ def initialize(e):
                 faction["treasury_cp"] += contribution
             faction["members"].append(id)
             emit(e, "faction_member", ref.place, actor=id, faction=group, money=contribution)
-        if ref.place == e.scene.current:
+        if ref.present_at(e.scene.current):
             e.state["known_factions"][group] = {
                 "id": group,
                 "name": faction["name"],
@@ -197,7 +198,7 @@ def emit(e, kind, place, *, cause=None, **details):
     e.state["world_log"].append(public)
     e.state["world_log"][:] = e.state["world_log"][-200:]
     for id, ref in e.refs.items():
-        if ref.place == place and id in w["residents"] and e.hp(id) > 0:
+        if ref.present_at(place) and id in w["residents"] and e.hp(id) > 0:
             r = w["residents"][id]
             r["knowledge"].append(row["id"])
             r["knowledge"][:] = r["knowledge"][-50:]
@@ -250,13 +251,69 @@ def route(e, source, destination):
     return None
 
 
+def travel(e, id, destination, *, family=False):
+    ref = e.refs[id]
+    graph = e.scene.spatial
+    if graph is None or not graph.timed_travel:
+        if not legacy.move_actor(e, id, destination) and not family:
+            return False
+        kind = "family_journey" if family else "resident_journey"
+        arrival = e.state["minute"]
+        route_id = None
+    else:
+        if not legacy.can_move_actor(e, id):
+            return False
+        edge = min(
+            (r for r in graph.active if r.connects(ref.place, destination)),
+            key=lambda r: (r.distance_m is None, r.distance_m or 0, r.id),
+        )
+        minute = e.state["minute"]
+        duration = 60 if edge.distance_m is None else (edge.distance_m + 74) // 75
+        route_id = edge.id
+        arrival = minute + duration
+        journey = Journey(route_id, ref.place, destination, minute, arrival)
+        e.refs[id] = replace(ref, journey=journey)
+        kind = "family_departure" if family else "resident_departure"
+    s = e.state["living_world"]["society"]
+    details = {"route": route_id, "arrival": arrival} if route_id is not None else {}
+    emit(
+        e,
+        kind,
+        ref.place,
+        actor=id,
+        destination=destination,
+        cause=s["last"].get(ref.place),
+        **details,
+    )
+    return True
+
+
+def arrive(e, minute):
+    s = e.state["living_world"]["society"]
+    for id, ref in sorted(e.refs.items()):
+        journey = ref.journey
+        if journey is None or journey.arrives > minute or e.hp(id) <= 0:
+            continue
+        legacy.move_actor(e, id, journey.destination, forced=True)
+        emit(
+            e,
+            "resident_arrival",
+            journey.destination,
+            actor=id,
+            origin=journey.origin,
+            route=journey.route_id,
+            arrival=journey.arrives,
+            cause=s["last"].get(journey.origin),
+        )
+
+
 def hourly(e):
     w = e.state["living_world"]
     s = initialize(e)
     hour = e.state["minute"] // 60 % 24
     engaged = set((e.state.get("battle") or {}).get("order", []))
     for id, resident in sorted(w["residents"].items()):
-        if id not in e.refs or id in engaged or e.hp(id) <= 0:
+        if id not in e.refs or id in engaged or e.refs[id].journey is not None or e.hp(id) <= 0:
             continue
         p = e.refs[id].place
         person = s["people"][id]
@@ -275,25 +332,16 @@ def hourly(e):
         steps = route(e, p, destination)
         person["destination"] = destination
         person["route"] = steps or []
-        if steps and legacy.move_actor(e, id, steps[0]):
-            emit(e, "resident_journey", p, actor=id, destination=steps[0], cause=s["last"].get(p))
+        if steps and travel(e, id, steps[0]):
             for child, info in s["people"].items():
                 if (
                     not info["mature"]
                     and id in info.get("parents", [])
                     and child in e.refs
-                    and e.refs[child].place == p
+                    and e.refs[child].present_at(p)
                     and e.hp(child) > 0
                 ):
-                    legacy.move_actor(e, child, steps[0])
-                    emit(
-                        e,
-                        "family_journey",
-                        p,
-                        actor=child,
-                        destination=steps[0],
-                        cause=s["last"].get(p),
-                    )
+                    travel(e, child, steps[0], family=True)
 
 
 def _tool(e, id):
@@ -695,7 +743,7 @@ def demographics(e, day):
             if p["mature"]
             and p["civilian"]
             and id in e.refs
-            and e.refs[id].place == place
+            and e.refs[id].present_at(place)
             and e.hp(id) > 0
         ]
         children = [
@@ -704,7 +752,7 @@ def demographics(e, day):
             if not p["mature"]
             and p["civilian"]
             and id in e.refs
-            and e.refs[id].place == place
+            and e.refs[id].present_at(place)
             and e.hp(id) > 0
         ]
         if len(adults) < 2 or len(children) >= 4 or stock["food"] < 16:
@@ -786,10 +834,12 @@ def day(e, number):
             continue
         if not s["people"][id]["civilian"]:
             continue
-        place = e.refs[id].place
-        stock = w["stocks"][place]
+        ref = e.refs[id]
+        place = ref.place
+        stock = w["stocks"][place] if ref.journey is None else None
         if (
-            resident["job"] != "dependent"
+            stock is not None
+            and resident["job"] != "dependent"
             and e.hp(id) > 0
             and (e.state.get("world_policy") != 4 or s["people"][id]["mature"])
         ):
@@ -797,7 +847,7 @@ def day(e, number):
         if resident["food"]:
             resident["food"] -= 1
             resident["hunger"] = 0
-        elif stock["food"]:
+        elif stock and stock["food"]:
             stock["food"] -= 1
             resident["hunger"] = 0
         else:
@@ -829,6 +879,8 @@ def advance(e, start, end):
 
     initialize(e)
     expire(e)
+    if e.scene.spatial and e.scene.spatial.timed_travel:
+        arrive(e, end)
     if start // 60 != end // 60:
         hourly(e)
     for number in range(e.state["living_world"]["day"] + 1, end // 1440 + 1):
@@ -844,7 +896,7 @@ def apply_event(e, row, place=None):
         people = [
             id
             for id in sorted(e.refs)
-            if e.refs[id].place == place
+            if e.refs[id].present_at(place)
             and e.hp(id) > 0
             and (
                 s["people"][id]["civilian"]
@@ -927,7 +979,7 @@ def apply_event(e, row, place=None):
         )
         return True
     if row["op"] in ("caravan", "rotation", "relocate", "withdraw"):
-        people = [id for id in sorted(e.refs) if e.refs[id].place == place and e.hp(id) > 0]
+        people = [id for id in sorted(e.refs) if e.refs[id].present_at(place) and e.hp(id) > 0]
         destinations = neighbors(e, place)
         if not people or not destinations:
             return False

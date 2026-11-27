@@ -19,7 +19,7 @@ def scene_and_witnesses(turn):
     record = turn.interaction or turn.catalog
     before = getattr(record, "before", None)
     if before is not None and hasattr(before, "actor_refs"):
-        return before.current, {a.id for a in before.actor_refs if a.place == before.current}
+        return before.current, {a.id for a in before.actor_refs if a.present_at(before.current)}
     return "", set()
 
 

@@ -384,7 +384,9 @@ def execute(original, command, args, context, dice):
 
     def actor(id):
         value = next((e for e in catalog.entities if e.id == id), None) if catalog else None
-        if not value or not any(a.id == id and a.place == scene.current for a in scene.actor_refs):
+        if not value or not any(
+            a.id == id and a.present_at(scene.current) for a in scene.actor_refs
+        ):
             raise ValueError("Участника нет рядом.")
         definition = next(d for d in catalog.definitions if d.id == value.definition_id)
         if definition.kind != "actor" or (value.state or {}).get("hp", 1) <= 0:

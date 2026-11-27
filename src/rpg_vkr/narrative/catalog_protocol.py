@@ -235,7 +235,8 @@ def planning_context(session, query=""):
         active = source.get("conditions", {})
         blind = any(c["kind"] == "blinded" and c["until"] > instant for c in active.get("hero", []))
         allowed = {"hero"} | (
-            {a.id for a in scene.actor_refs if a.place == scene.current} & set(s["battle"]["order"])
+            {a.id for a in scene.actor_refs if a.present_at(scene.current)}
+            & set(s["battle"]["order"])
         )
         for actor in list(allowed - {"hero"}):
             if blind or any(

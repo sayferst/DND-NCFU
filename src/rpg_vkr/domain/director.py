@@ -164,7 +164,7 @@ def validate_scene(record, turns, location, combat, hp, *, scene=None, catalog=N
         target = record.proposal.focus_id
         if target:
             if scene is None or not any(
-                a.id == target and a.place == scene.current for a in scene.actor_refs
+                a.id == target and a.present_at(scene.current) for a in scene.actor_refs
             ):
                 raise ValueError("Собеседника нет в текущем месте.")
             if target in ACTORS:

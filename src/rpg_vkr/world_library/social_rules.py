@@ -77,7 +77,7 @@ def update(engine):
             state = entity.state or {}
             if (
                 not ref
-                or ref.place != engine.scene.current
+                or not ref.present_at(engine.scene.current)
                 or engine.hp(actor) <= 0
                 or state.get("asleep")
                 or state.get("can_see") is False

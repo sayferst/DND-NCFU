@@ -236,7 +236,7 @@ def execute(original, command, args, context, dice):
                 )
                 if hp <= 0 or not (
                     target == "hero"
-                    or any(r.id == target and r.place == scene.current for r in scene.actor_refs)
+                    or any(r.id == target and r.present_at(scene.current) for r in scene.actor_refs)
                 ):
                     raise ValueError("Цель отсутствует или выбыла.")
                 if spell["effect"] == "attack":

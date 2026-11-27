@@ -52,7 +52,7 @@ def perform(engine, args):
         raise ValueError("Target must be an instance ID")
     if target != "hero":
         engine.actor(target, alive=False)
-        if engine.refs[target].place != engine.scene.current:
+        if not engine.refs[target].present_at(engine.scene.current):
             raise ValueError("Target is outside this scene")
     if profile != "medicine" and profile != "poison" and target != "hero":
         raise ValueError("Reading and eating apply to the hero")

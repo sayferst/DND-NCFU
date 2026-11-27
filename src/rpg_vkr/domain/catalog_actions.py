@@ -141,7 +141,7 @@ def resolve_attempt(
     target, definition, ability, difficulty = attempt_parameters(
         catalog, target_id, operation, character, legacy_entity
     )
-    if not any(a.id == target_id and a.place == scene.current for a in scene.actor_refs):
+    if not any(a.id == target_id and a.present_at(scene.current) for a in scene.actor_refs):
         raise ValueError("Цели нет рядом; действие до неё не достигает.")
     state = dict(target.state or {})
     if state.get("life") == "dead":

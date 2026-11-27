@@ -12,8 +12,8 @@ def legacy_spatial_fields(pairs):
     return {
         k: v
         for k, v in pairs
-        if (v is not None or k not in {"spatial", "split_route"})
-        and (v or k not in {"positions", "route_id"})
+        if (v is not None or k not in {"spatial", "split_route", "journey"})
+        and (v or k not in {"positions", "route_id", "timed_travel"})
         and (v or k != "name" or not {"origin", "distance_m", "replaces"} <= keys)
     }
 

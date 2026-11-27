@@ -136,7 +136,7 @@ def perform(e, args):
     if operation != "complete":
         raise ValueError("Неизвестное действие с поручением.")
     e.actor(quest["npc"])
-    if e.refs[quest["npc"]].place != e.scene.current:
+    if not e.refs[quest["npc"]].present_at(e.scene.current):
         raise ValueError("Заказчика нет рядом.")
     if e.state["minute"] >= quest["deadline"]:
         raise ValueError("Срок поручения истёк.")
@@ -194,7 +194,7 @@ def faction_action(e, args):
         raise ValueError("Это объединение пока неизвестно.")
     f = e.state["factions_v3"][id]
     if not any(
-        m in e.refs and e.refs[m].place == e.scene.current and e.hp(m) > 0 for m in f["members"]
+        m in e.refs and e.refs[m].present_at(e.scene.current) and e.hp(m) > 0 for m in f["members"]
     ):
         raise ValueError("Представителя объединения нет рядом.")
     members = e.state.setdefault("memberships", [])

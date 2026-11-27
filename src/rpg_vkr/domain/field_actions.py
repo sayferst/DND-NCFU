@@ -31,7 +31,7 @@ def perform(e, command, args):
         return
     target = args["target"]
     actor, spec = e.actor(target, alive=False)
-    if e.refs[target].place != e.scene.current or (actor.state or {}).get("life") == "dead":
+    if not e.refs[target].present_at(e.scene.current) or (actor.state or {}).get("life") == "dead":
         raise ValueError("Помощь этой цели недоступна.")
     if e.hp(target) != 0:
         raise ValueError("Первая помощь нужна потерявшему сознание.")

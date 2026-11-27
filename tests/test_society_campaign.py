@@ -22,7 +22,7 @@ from rpg_vkr.domain.unified import CLASSES
 from rpg_vkr.unified_session import UnifiedSession, context
 
 
-def started(class_id="warrior", seed=17, *, unconscious=False, one_way=False):
+def started(class_id="warrior", seed=17, *, unconscious=False, one_way=False, timed=False):
     s = UnifiedSession.create(
         Character(**dict(zip(ABILITY_NAMES, CLASSES[class_id][3], strict=True))),
         class_id,
@@ -37,6 +37,7 @@ def started(class_id="warrior", seed=17, *, unconscious=False, one_way=False):
                 "id": "downriver",
                 "origin": "pier",
                 "destination": "path",
+                "distance_m": 24_000,
                 "bidirectional": False,
             }
         ]
@@ -45,7 +46,10 @@ def started(class_id="warrior", seed=17, *, unconscious=False, one_way=False):
             a["parent_id"] = "pier"
             if unconscious:
                 a["state"].update(hp=0, life="unconscious")
-    s.start_world(build_world(w, s, "revision-three-public-test"))
+    if timed:
+        seller = next(row for row in w["definitions"] if row["id"] == "seller_type")
+        seller["properties"]["workplace"] = "path"
+    s.start_world(build_world(w, s, "revision-three-public-test", timed_travel=timed))
     return s
 
 
@@ -57,6 +61,43 @@ def test_npc_routes_share_the_campaigns_one_way_geography():
         engine = Engine(session.gameplay, context(session), DiceRoller(17), {})
         assert route(engine, "pier", "path") == ["path"]
         assert route(engine, "path", "pier") is None
+
+
+def test_npc_travel_takes_calendar_time_and_persists_across_save(tmp_path):
+    from rpg_vkr.domain.interactions import Step, WorldPlan
+    from rpg_vkr.storage.catalog import live_records
+    from rpg_vkr.storage.slots import SaveSlots
+
+    session = started(one_way=True, timed=True)
+    assert session.actor_is_here("seller")
+    act(session, "wait", minutes=60)
+    assert not session.actor_is_here("seller")
+    assert "seller" not in session.interaction_state().context()["actors_here"]
+    actor = next(a for a in session.interactive_world.actor_refs if a.id == "seller")
+    journey = actor.journey
+    assert (journey.route_id, journey.origin, journey.destination) == ("downriver", "pier", "path")
+    assert journey.arrives - journey.departed == 320
+    assert live_records(session)[1]["seller"]["state"]["journey"]["arrives"] == journey.arrives
+    before = session.to_dict(), session.dice.checkpoint()
+    with pytest.raises(ValueError, match="Торговец недоступен"):
+        session.preview_gameplay(
+            "trade_world", {"merchant": "seller", "item": "rope_1", "operation": "buy"}
+        )
+    assert (session.to_dict(), session.dice.checkpoint()) == before
+
+    slots = SaveSlots(tmp_path / "saves")
+    slots.save(1, session)
+    restored = slots.load(1)
+    assert restored.to_dict() == session.to_dict()
+    restored.submit_interaction("иду по реке", WorldPlan((Step("move", "path"),)))
+    assert not restored.actor_is_here("seller")
+    act(restored, "wait", minutes=journey.arrives - restored.gameplay["minute"] - 1)
+    assert not restored.actor_is_here("seller")
+    act(restored, "wait", minutes=1)
+    assert restored.actor_is_here("seller")
+    ledger = restored.gameplay["living_world"]["society"]["ledger"]
+    arrivals = [e for e in ledger if e["kind"] == "resident_arrival" and e["actor"] == "seller"]
+    assert len(arrivals) == 1 and arrivals[0]["arrival"] == journey.arrives
 
 
 def test_construction_spends_materials_and_finishes_once_after_save():

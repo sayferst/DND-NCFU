@@ -104,7 +104,7 @@ class WorldSeed:
         )
 
 
-def build_world(value, session, source, *, spatial=False):
+def build_world(value, session, source, *, spatial=False, timed_travel=False):
     """Interpret declarative generation only; no code, SQL or model numeric decisions."""
     required = {
         "title",
@@ -182,14 +182,15 @@ def build_world(value, session, source, *, spatial=False):
         routes = tuple(Route(**route) for route in raw)
         if any(route.replaces for route in routes):
             raise ValueError("В новом мире нет ранее заменённых маршрутов.")
-        graph = SpatialMap(routes, positions=positions)
+        graph = SpatialMap(routes, positions=positions, timed_travel=timed_travel)
     scene = InteractiveWorld(
         value["start"], places, tuple(things), "interactive-world-4", actors, graph
     )
-    if (spatial or positions) and graph is None:
+    if (spatial or positions or timed_travel) and graph is None:
         graph = SpatialMap(
             tuple(Route(f"origin_{i}", p.parent, p.id) for i, p in enumerate(places) if p.parent),
             positions=positions,
+            timed_travel=timed_travel,
         )
         scene = replace(scene, spatial=graph)
     return WorldSeed(

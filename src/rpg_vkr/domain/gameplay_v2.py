@@ -112,7 +112,7 @@ def contact(state, catalog, scene, combat, id):
         (d for d in catalog.definitions if entity and d.id == entity.definition_id), None
     )
     if not any(
-        a.id == id and a.place == scene.current for a in scene.actor_refs
+        a.id == id and a.present_at(scene.current) for a in scene.actor_refs
     ) or not v1.available(state, id, definition):
         raise ValueError("Торговец отсутствует или лавка закрыта.")
     if id == "merchant" and entity is None:

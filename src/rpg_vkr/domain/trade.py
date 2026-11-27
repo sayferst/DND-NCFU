@@ -67,7 +67,7 @@ def transact(
         raise ValueError("Неверная сделка или количество.")
     label(source, 160)
     owner = merchant(catalog, merchant_id)
-    if not any(a.id == merchant_id and a.place == scene.current for a in scene.actor_refs):
+    if not any(a.id == merchant_id and a.present_at(scene.current) for a in scene.actor_refs):
         raise ValueError("Торговца нет рядом.")
     before = scene
     scene = activate(scene, world, catalog, aliases)

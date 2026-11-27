@@ -170,7 +170,7 @@ def execute(original, command, args, context, dice):
         if hp == 0 and state["battle"]["sides"][id] == "enemy" and id not in state["victories"]:
             state["victories"].append(id)
             for ref in scene.actor_refs:
-                if ref.id == id or ref.place != scene.current or actor(ref.id).hp <= 0:
+                if ref.id == id or not ref.present_at(scene.current) or actor(ref.id).hp <= 0:
                     continue
                 if not base.available(state, ref.id, definition(ref.id)[1]):
                     continue
@@ -300,7 +300,7 @@ def execute(original, command, args, context, dice):
             raise ValueError("Нужны от1до7различных NPC без пересечения команд.")
         for id in enemies + allies:
             ref = next(
-                (r for r in scene.actor_refs if r.id == id and r.place == scene.current), None
+                (r for r in scene.actor_refs if r.id == id and r.present_at(scene.current)), None
             )
             entity, model = definition(id)
             if not ref or not actor(id).hp or not base.available(state, id, model):

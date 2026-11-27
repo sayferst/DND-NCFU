@@ -459,7 +459,7 @@ def register(catalog, world, record):
         if e.parent_id not in {world.current, *actor_ids, *new_container_ids}:
             raise ValueError("Новая вещь должна появиться в доступной сцене.")
         if e.parent_id in actor_ids and not any(
-            a.id == e.parent_id and a.place == world.current for a in actors
+            a.id == e.parent_id and a.present_at(world.current) for a in actors
         ):
             raise ValueError("Нельзя изменять имущество удалённого персонажа.")
         if e.owner_id and e.owner_id not in actor_ids | {"hero"}:

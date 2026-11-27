@@ -96,6 +96,7 @@ def test_v2_resume_after_interruption_preserves_world_and_dice(qt_app, tmp_path,
             "appearance": "Плащ с медной пряжкой",
             "goal": "Сохранить переправу",
             "occupation": "Перевозчик",
+            "workplace": "path",
         },
         "objects": [{"name": "Фонарь", "description": "Медный", "purpose": "Освещение"}],
     }
@@ -162,6 +163,7 @@ def test_v2_resume_after_interruption_preserves_world_and_dice(qt_app, tmp_path,
             assert loaded.chronicle.seed.canon["stages"][4] == responses[6]
             assert loaded.interactive_world.spatial.routes[0].id == "shore"
             assert any(t.name == "Фонарь" for t in loaded.interactive_world.things)
+            assert loaded.interactive_world.spatial.timed_travel is True
             assert "world_canon" in repository.recall(loaded, "", private=True)
             assert "world_canon" not in repository.recall(loaded, "")
             assert "янтарная птица" not in window.journal.toPlainText()

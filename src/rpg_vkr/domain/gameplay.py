@@ -348,7 +348,9 @@ def execute(state, command, args, context, dice):
 
     def target(id):
         identifier(id)
-        ref = next((a for a in scene.actor_refs if a.id == id and a.place == scene.current), None)
+        ref = next(
+            (a for a in scene.actor_refs if a.id == id and a.present_at(scene.current)), None
+        )
         entity = next((e for e in catalog.entities if e.id == id), None)
         definition = next(
             (d for d in catalog.definitions if entity and d.id == entity.definition_id), None
@@ -401,7 +403,7 @@ def execute(state, command, args, context, dice):
             if id not in state["victories"]:
                 state["victories"].append(id)
             for ref in scene.actor_refs:
-                if ref.id == id or ref.place != scene.current:
+                if ref.id == id or not ref.present_at(scene.current):
                     continue
                 observer = next((e for e in catalog.entities if e.id == ref.id), None)
                 definition = next(

@@ -131,7 +131,7 @@ def perform(engine, args):
         raise ValueError("Target must be an instance ID")
     if target != "hero":
         engine.actor(target)
-        if engine.refs[target].place != engine.scene.current:
+        if not engine.refs[target].present_at(engine.scene.current):
             raise ValueError("Formula target is outside this scene")
     if engine.hp(target) <= 0:
         raise ValueError("Formula target must be conscious")

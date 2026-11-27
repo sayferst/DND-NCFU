@@ -110,12 +110,12 @@ def campaign_context(session, target="", *, query=""):
                 "name": actor.name,
                 "here": session.actor_is_here(actor.id)
                 if session.schema_version >= 25
-                else actor.place == scene.current,
+                else actor.present_at(scene.current),
                 "alive": alive,
             }
         )
         if (
-            actor.place != scene.current
+            not actor.present_at(scene.current)
             or session.schema_version >= 25
             and not session.actor_is_here(actor.id)
         ):

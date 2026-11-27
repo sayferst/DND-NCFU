@@ -118,7 +118,7 @@ def observation_history(session, definitions):
         visible_now = set()
         places[scene.current] = (scene.place(), turn)
         for actor in scene.actor_refs:
-            if actor.place == scene.current:
+            if actor.present_at(scene.current):
                 observed[actor.id] = (scene.current, turn, dict(states.get(actor.id, {})))
                 visible_now.add(actor.id)
         things = {t.id: t for t in scene.things}

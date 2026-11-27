@@ -61,7 +61,7 @@ def emit(e, kind, place, *, cause=None, **changes):
     observed.append(event)
     observed[:] = observed[-20:]
     for id, resident in w["residents"].items():
-        if id in e.refs and e.refs[id].place == place and e.hp(id) > 0:
+        if id in e.refs and e.refs[id].present_at(place) and e.hp(id) > 0:
             resident["knowledge"].append(event["id"])
             resident["knowledge"][:] = resident["knowledge"][-50:]
     if place == e.scene.current:
@@ -128,7 +128,7 @@ def day(e, number, *, previous_food=None):
             id
             for id, r in w["residents"].items()
             if id in e.refs
-            and e.refs[id].place == place
+            and e.refs[id].present_at(place)
             and e.hp(id) > 0
             and r["job"] in ("farmer", "artisan", "merchant", "trader", "shopkeeper")
         ]
@@ -227,7 +227,7 @@ def day(e, number, *, previous_food=None):
             if (
                 resident["hunger"] < 3
                 or id not in e.refs
-                or e.refs[id].place != place
+                or not e.refs[id].present_at(place)
                 or e.hp(id) <= 0
             ):
                 continue

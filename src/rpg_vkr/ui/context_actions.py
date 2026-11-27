@@ -49,7 +49,7 @@ def refresh_context(window):
         scene = session.interaction_state()
         candidates = []
         for actor in scene.actor_refs:
-            if actor.place != scene.current:
+            if not actor.present_at(scene.current):
                 continue
             if actor.id == "merchant" and session.world.trading:
                 candidates.append(actor.id)

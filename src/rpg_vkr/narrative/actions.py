@@ -58,7 +58,7 @@ def action_plan(session, text, *, allow_interactions=False):
         return ActionPlan((resource_command[1],))
     if allow_interactions and re.search(ATTACK, value):
         dynamic_here = any(
-            a.id not in ACTORS and a.place == session.current_place_id
+            a.id not in ACTORS and a.present_at(session.current_place_id)
             for a in session.interaction_state().actor_refs
         )
         legacy_named = any(re.search(pattern, value) for pattern in TARGETS.values())

@@ -31,7 +31,7 @@ def react(catalog, record, turn_index):
             continue
         for actor in state.actor_refs:
             entity = entities.get(actor.id)
-            if not entity or actor.place != state.current:
+            if not entity or not actor.present_at(state.current):
                 continue
             definition = definitions[entity.definition_id]
             status = dict(entity.state or {})

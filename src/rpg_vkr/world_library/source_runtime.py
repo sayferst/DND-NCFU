@@ -444,7 +444,7 @@ def long_rest(engine):
     for actor in party:
         if actor == "hero" or (
             actor in engine.refs
-            and engine.refs[actor].place == engine.scene.current
+            and engine.refs[actor].present_at(engine.scene.current)
             and engine.hp(actor) > 0
         ):
             spent.pop(actor, None)

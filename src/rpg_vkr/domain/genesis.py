@@ -46,7 +46,7 @@ SCHEMAS = {
     ),
     8: (
         '{"opening":"Вступление","resident":{"name":"Имя","appearance":"Внешность",'
-        '"goal":"Цель","occupation":"Профессия"},'
+        '"goal":"Цель","occupation":"Профессия","workplace":"site_1"},'
         '"objects":[{"name":"Фонарь","description":"Внешний вид","purpose":"Назначение"}]}'
     ),
 }
@@ -74,6 +74,7 @@ RULES = {
     8: (
         "Первая сцена происходит в start. Напиши вступление на русском и создай хотя бы одного "
         "NPC через resident. Добавь только нужные для первой сцены видимые объекты. "
+        "Укажи workplace из подтверждённых мест, если NPC работает вне стартовой сцены. "
         "У объекта можно указать mass_g и volume_ml целыми числами. Пропусти неизвестные значения. "
         "Сведения из private_plot скрыты от героя. Действия героя решает игрок."
     ),
@@ -93,6 +94,11 @@ def output_schema(step, prior):
     faction_id = (
         {"type": "string", "enum": [row["id"] for row in prior[3]["factions"]]}
         if step >= 6
+        else identifier_schema
+    )
+    workplaces = (
+        {"type": "string", "enum": eligible_workplaces(prior[6])}
+        if step == 8
         else identifier_schema
     )
 
@@ -162,7 +168,8 @@ def output_schema(step, prior):
             {
                 "opening": text,
                 "resident": record(
-                    {"name": text, "appearance": text, "goal": text, "occupation": text}
+                    {"name": text, "appearance": text, "goal": text, "occupation": text},
+                    {"workplace": workplaces},
                 ),
                 "objects": array(
                     record(
@@ -386,6 +393,18 @@ def compile_geography(step, value, prior):
     return result
 
 
+def eligible_workplaces(region):
+    """A daily commute needs a confirmed way back to the start."""
+    reachable = {region["start"]}
+    for _ in region["places"]:
+        for route in region["routes"]:
+            if route["destination"] in reachable:
+                reachable.add(route["origin"])
+            if route["bidirectional"] and route["origin"] in reachable:
+                reachable.add(route["destination"])
+    return sorted(reachable)
+
+
 def assemble_seed(session, prior, last):
     from rpg_vkr.domain.adventure import build_world
 
@@ -433,7 +452,9 @@ def assemble_seed(session, prior, last):
     items(scene["entities"], 0, 60)
     if "resident" in scene:
         resident = scene["resident"]
-        fields(resident, "name appearance goal occupation")
+        fields(resident, "name appearance goal occupation", optional="workplace")
+        workplace = resident.get("workplace", region["start"])
+        reference(workplace, eligible_workplaces(region))
         reserved = {
             row["id"]
             for row in (*scene["definitions"], *scene["entities"], *region["places"])
@@ -454,6 +475,7 @@ def assemble_seed(session, prior, last):
                 "appearance": plain(resident["appearance"], 400),
                 "goals": [plain(resident["goal"], 240)],
                 "occupation": plain(resident["occupation"], 80),
+                **({"workplace": workplace} if "workplace" in resident else {}),
             },
         }
         actor = {
@@ -475,6 +497,7 @@ def assemble_seed(session, prior, last):
         session,
         last["model"],
         spatial=True,
+        timed_travel=True,
     )
     if not any(actor.place == seed.scene.current for actor in seed.scene.actors):
         raise ValueError("В начальной локации нужен собеседник.")

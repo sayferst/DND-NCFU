@@ -184,7 +184,7 @@ def perform(e, command, args):
         selected = e.require_materials({"mat_2_0": 1, "mat_3_0": 1})
         if args.get("teacher"):
             actor, spec = e.actor(args["teacher"])
-            if not any(a.id == actor.id and a.place == e.scene.current for a in e.refs.values()):
+            if not any(a.id == actor.id and a.present_at(e.scene.current) for a in e.refs.values()):
                 raise ValueError("Учитель далеко.")
             if entry["id"] not in spec.properties.get("teaches", []):
                 raise ValueError("Учитель не знает этой техники.")
@@ -333,7 +333,7 @@ def perform(e, command, args):
             raise ValueError("Неверный состав схватки.")
         for id in enemies + allies:
             actor, spec = e.actor(id)
-            if e.refs[id].place != e.scene.current:
+            if not e.refs[id].present_at(e.scene.current):
                 raise ValueError("Участника нет рядом.")
             if id in allies and (
                 not spec.properties.get("party_ally")
@@ -366,8 +366,8 @@ def perform(e, command, args):
             from rpg_vkr.domain.owner_rules_runtime import life
 
             e.actor(args["target"], False)
-            owner_downed = (
-                e.hp(args["target"]) == 0 and e.refs[args["target"]].place == e.scene.current
+            owner_downed = e.hp(args["target"]) == 0 and e.refs[args["target"]].present_at(
+                e.scene.current
             )
             if owner_downed and life(e, args["target"]).dead:
                 e.text.append("Цель уже мертва; нового урона здоровью и повторной награды нет.")
@@ -1143,7 +1143,7 @@ def npc_round(e, command):
         if behavior == "guardian" and not e.status_power(id, "shield"):
             e.status(id, "shield", 2, 2)
             continue
-        if e.refs[id].place != e.scene.current and behavior not in ("archer", "caster"):
+        if not e.refs[id].present_at(e.scene.current) and behavior not in ("archer", "caster"):
             from rpg_vkr.domain.catalog_world import move_actor
 
             move_actor(e, id, e.scene.current)
@@ -1243,7 +1243,7 @@ def advance(e, minutes):
 def trade(e, operation, args):
     merchant, spec = e.actor(args["merchant"])
     if (
-        e.refs[merchant.id].place != e.scene.current
+        not e.refs[merchant.id].present_at(e.scene.current)
         or e.state["living_world"]["residents"][merchant.id]["job"]
         not in ("merchant", "trader", "shopkeeper")
         and not spec.properties.get("can_trade")

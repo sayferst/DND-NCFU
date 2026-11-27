@@ -65,6 +65,26 @@ class Travel:
 
 
 @dataclass(frozen=True)
+class Journey:
+    route_id: str
+    origin: str
+    destination: str
+    departed: int
+    arrives: int
+
+    def __post_init__(self):
+        for value in (self.route_id, self.origin, self.destination):
+            key(value)
+        if (
+            self.origin == self.destination
+            or type(self.departed) is not int
+            or type(self.arrives) is not int
+            or not 0 <= self.departed < self.arrives
+        ):
+            raise ValueError("Неверные границы поездки NPC.")
+
+
+@dataclass(frozen=True)
 class RouteSplit:
     route_id: str
     place: str
@@ -137,6 +157,7 @@ class SpatialMap:
     trail: tuple[Travel, ...] = ()
     surveys: tuple[Survey, ...] = ()
     positions: tuple[Position, ...] = ()
+    timed_travel: bool = False
 
     @property
     def active(self):
@@ -144,6 +165,8 @@ class SpatialMap:
         return tuple(r for r in self.routes if r.id not in superseded)
 
     def validate(self, places, current):
+        if type(self.timed_travel) is not bool:
+            raise ValueError("Неизвестная политика времени поездок.")
         if len(self.routes) > 400 or len(self.trail) > 6 or len(self.surveys) > 40:
             raise ValueError("Слишком большой граф маршрутов.")
         if len({s.place for s in self.surveys}) != len(self.surveys) or any(
@@ -277,12 +300,14 @@ class SpatialMap:
         value["routes"] = tuple(route.to_dict() for route in self.routes)
         if not self.positions:
             value.pop("positions")
+        if not self.timed_travel:
+            value.pop("timed_travel")
         return value
 
     @classmethod
     def from_dict(cls, raw):
         required = {"routes", "trail"}
-        optional = {"surveys", "positions"}
+        optional = {"surveys", "positions", "timed_travel"}
         if not isinstance(raw, dict) or not required <= raw.keys() <= required | optional:
             raise ValueError("Неверный снимок графа.")
         return cls(
@@ -292,6 +317,7 @@ class SpatialMap:
                 Survey(**(s | {"children": tuple(s["children"])})) for s in raw.get("surveys", ())
             ),
             tuple(Position(**p) for p in raw.get("positions", ())),
+            raw.get("timed_travel", False),
         )
 
 

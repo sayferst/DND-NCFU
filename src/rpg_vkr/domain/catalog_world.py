@@ -77,7 +77,7 @@ def initialize(e):
         here = [
             m
             for m in faction["members"]
-            if m in e.refs and e.refs[m].place == e.scene.current and e.hp(m) > 0
+            if m in e.refs and e.refs[m].present_at(e.scene.current) and e.hp(m) > 0
         ]
         if here:
             e.state["known_factions"][faction_id] = {
@@ -110,6 +110,7 @@ def faction_day(e, day):
             m
             for m in faction["members"]
             if m in e.refs
+            and e.refs[m].journey is None
             and e.hp(m) > 0
             and m not in (e.state.get("battle") or {}).get("order", [])
         ]
@@ -150,17 +151,25 @@ def faction_day(e, day):
             e.events.append(event)
 
 
-def move_actor(e, id, place, *, forced=False):
-    if not forced and e.state.get("source_rules_v3", {}).get("grapples_v1"):
+def can_move_actor(e, id):
+    if id not in e.refs or e.refs[id].journey is not None:
+        return False
+    if e.state.get("source_rules_v3", {}).get("grapples_v1"):
         from rpg_vkr.world_library.grapple_rules import links
 
         if any(row["target"] == id for row in links(e)):
             return False
+    return True
+
+
+def move_actor(e, id, place, *, forced=False):
+    if not forced and not can_move_actor(e, id):
+        return False
     if place not in {p.id for p in e.scene.places}:
         return False
     if id not in e.refs or e.refs[id].place == place:
         return False
-    e.refs[id] = replace(e.refs[id], place=place)
+    e.refs[id] = replace(e.refs[id], place=place, journey=None)
     e.actors[id] = replace(e.actors[id], parent_id=place)
     return True
 

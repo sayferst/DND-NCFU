@@ -147,7 +147,7 @@ def perform(e, command, args):
             raise ValueError("Назовите цель первой помощи.")
         target = args["target"]
         actor, _ = e.actor(target, False)
-        if e.refs[target].place != e.scene.current:
+        if not e.refs[target].present_at(e.scene.current):
             raise ValueError("Цель помощи далеко.")
         before = life(e, target)
         rules.stabilize(before)  # Validate eligibility before a roll or any cost.
@@ -178,7 +178,7 @@ def perform(e, command, args):
 
 
 def public_actor(e, id):
-    return id == "hero" or (id in e.refs and e.refs[id].place == e.scene.current)
+    return id == "hero" or (id in e.refs and e.refs[id].present_at(e.scene.current))
 
 
 def rule_roll(e, expression, reason, id):
@@ -220,7 +220,7 @@ def assist_fallen(e, id, definition, battle):
         "stabilizes_allies"
     ):
         return False
-    if e.refs[id].place != e.scene.current:
+    if not e.refs[id].present_at(e.scene.current):
         return False
     friends = [
         target
@@ -229,7 +229,7 @@ def assist_fallen(e, id, definition, battle):
         and battle["sides"][target] == battle["sides"][id]
         and e.hp(target) == 0
         and not life(e, target).dead
-        and (target == "hero" or e.refs[target].place == e.scene.current)
+        and (target == "hero" or e.refs[target].present_at(e.scene.current))
     ]
     if not friends:
         return False

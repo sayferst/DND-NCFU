@@ -92,7 +92,9 @@ def remember_visible(state, catalog, scene):
     if catalog is None:
         return state
     here = {
-        a.id for a in scene.actor_refs if a.place == scene.current and _awake(catalog, state, a.id)
+        a.id
+        for a in scene.actor_refs
+        if a.present_at(scene.current) and _awake(catalog, state, a.id)
     }
     for id, faction in state["factions_v3"].items():
         if here.intersection(faction["members"]):
@@ -207,7 +209,7 @@ def contact(state, catalog, scene, faction_id):
     if faction is None or faction_id not in state["known_factions"]:
         raise ValueError("Фракция пока не известна герою.")
     if not any(
-        a.place == scene.current and a.id in faction["members"] and _awake(catalog, state, a.id)
+        a.present_at(scene.current) and a.id in faction["members"] and _awake(catalog, state, a.id)
         for a in scene.actor_refs
     ):
         raise ValueError("Рядом нет доступного представителя фракции.")
