@@ -374,7 +374,7 @@ class Library:
         row = self.execute("SELECT revision FROM wl_templates WHERE id=?", (id,)).fetchone()
         return row[0] if row else 0
 
-    def search(self, query="", category="", limit=20):
+    def search(self, query="", category="", limit=20, *, prefer_name=False):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("Search limit 1..100")
 
@@ -382,17 +382,28 @@ class Library:
         def escape(s):
             return s.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
+        term = normalized(query)
+        pattern = "%" + escape(term) + "%"
+        ordering = "id"
+        order_values = ()
+        if prefer_name:
+            ordering = (
+                "CASE WHEN id=? THEN 0 WHEN name_key=? OR name_key LIKE ? ESCAPE '!' THEN 1 "
+                "WHEN name_key LIKE ? ESCAPE '!' THEN 2 ELSE 3 END, id"
+            )
+            order_values = (query.strip(), term, escape(term) + " · %", pattern)
         rows = self.execute(
             (
                 "SELECT id FROM wl_templates WHERE retired=0 AND (id=? OR search_text "
                 "LIKE ? ESCAPE '!') AND (category=? OR category LIKE ? ESCAPE "
-                "'!') ORDER BY id LIMIT ?"
+                "'!') ORDER BY " + ordering + " LIMIT ?"
             ),
             (
                 query.strip(),
-                "%" + escape(normalized(query)) + "%",
+                pattern,
                 category,
                 escape(category) + ".%" if category else "%",
+                *order_values,
                 limit,
             ),
         ).fetchall()

@@ -81,11 +81,12 @@ def collect(*, scope="execution_environment", disk_path="."):
         for line in gpu.strip().splitlines():
             name, memory, driver = [s.strip() for s in line.split(",")]
             report["gpus"].append({"name": name, "vram_mib": int(memory), "driver": driver})
-    report["training_status"] = (
-        "REQUIRES_CUDA_BATCH_SMOKE_TEST"
-        if report["gpus"] and report["training_stack_installed"]
-        else "BLOCKED_HARDWARE"
-    )
+    if not report["gpus"]:
+        report["training_status"] = "BLOCKED_HARDWARE"
+    elif not report["training_stack_installed"]:
+        report["training_status"] = "REQUIRES_TRAINING_STACK"
+    else:
+        report["training_status"] = "REQUIRES_CUDA_BATCH_SMOKE_TEST"
     report["inference_status"] = "REQUIRES_LOCAL_MODEL_AND_MEASUREMENT"
     report["training_started"] = False
     return report

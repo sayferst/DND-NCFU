@@ -1,6 +1,7 @@
 """Bounded tool conversations with application-owned, read-only handlers."""
 
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -65,6 +66,7 @@ def complete_with_tools(
     max_tokens: int,
     max_rounds: int = 4,
     max_calls: int = 8,
+    timeout: float | None = None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> ToolConversation:
     """Run only registered queries and return the final response with the exact tool exchange."""
@@ -72,6 +74,9 @@ def complete_with_tools(
         raise RuntimeFailure("invalid_tool_loop")
     if type(max_calls) is not int or not 1 <= max_calls <= 32:
         raise RuntimeFailure("invalid_tool_loop")
+    if timeout is not None and (type(timeout) not in {int, float} or not 0 < timeout <= 3600):
+        raise RuntimeFailure("invalid_tool_loop")
+    deadline = time.monotonic() + (client.config.timeout if timeout is None else timeout)
     transcript = list(messages)
     definitions = [tool.schema(name) for name, tool in tools.items()]
     seen = set()
@@ -79,9 +84,15 @@ def complete_with_tools(
     for round_index in range(max_rounds + 1):
         if cancelled():
             raise RuntimeFailure("cancelled")
-        response = client.complete(transcript, max_tokens=max_tokens, tools=definitions)
+        if time.monotonic() >= deadline:
+            raise RuntimeFailure("tool_deadline")
+        response = client.complete(
+            transcript, max_tokens=max_tokens, tools=definitions, deadline=deadline
+        )
         if cancelled():
             raise RuntimeFailure("cancelled")
+        if time.monotonic() >= deadline:
+            raise RuntimeFailure("tool_deadline")
         responses.append(response)
         if not response.tool_calls:
             transcript.append({"role": "assistant", "content": response.content})

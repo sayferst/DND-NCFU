@@ -232,11 +232,15 @@ class LMStudioClient:
     def __init__(self, config: ModelConfig):
         self.config = config
 
-    def _request(self, path, payload=None):
+    def _request(self, path, payload=None, *, deadline=None):
         url = urlsplit(self.config.endpoint)
-        conn = http.client.HTTPConnection(
-            "127.0.0.1", url.port, timeout=self.config.timeout if payload else 10
-        )
+        timeout = self.config.timeout if payload else 10
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeFailure("tool_deadline")
+            timeout = min(timeout, remaining)
+        conn = http.client.HTTPConnection("127.0.0.1", url.port, timeout=timeout)
         try:
             body = (
                 None
@@ -260,6 +264,10 @@ class LMStudioClient:
             data = json.loads(raw)
         except RuntimeFailure:
             raise
+        except TimeoutError as exc:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise RuntimeFailure("tool_deadline") from exc
+            raise RuntimeFailure("network_failure") from exc
         except (OSError, http.client.HTTPException) as exc:
             raise RuntimeFailure("network_failure") from exc
         except (ValueError, TypeError, RecursionError) as exc:
@@ -286,10 +294,10 @@ class LMStudioClient:
     def loaded_models(self):
         return loaded_models(self._request("/api/v1/models"))
 
-    def complete(self, messages, *, max_tokens, temperature=0.6, tools=None):
+    def complete(self, messages, *, max_tokens, temperature=0.6, tools=None, deadline=None):
         payload = build_payload(
             self.config, messages, max_tokens=max_tokens, temperature=temperature, tools=tools
         )
         started = time.monotonic()
-        data = self._request("/v1/chat/completions", payload)
+        data = self._request("/v1/chat/completions", payload, deadline=deadline)
         return parse_completion(data, time.monotonic() - started)

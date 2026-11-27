@@ -64,10 +64,17 @@ def check_context(client, words, loaded_context, max_tokens):
     }
 
 
-def check_catalog(client, path, max_tokens, expected_sha):
+def catalog_sha(path):
     try:
         with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError as exc:
+        raise RuntimeFailure("catalog_unavailable") from exc
+
+
+def check_catalog(client, path, max_tokens, expected_sha):
+    try:
+        digest = catalog_sha(path)
         if digest != expected_sha:
             raise RuntimeFailure("catalog_sha_mismatch")
         uri = path.resolve().as_uri() + "?mode=ro"
@@ -101,15 +108,134 @@ def check_catalog(client, path, max_tokens, expected_sha):
     if answer != expected or not any(
         match["id"] == card_id and match["name"] == expected and match["revision"] == 1
         for receipt in receipts
-        for match in receipt["matches"]
+        for match in receipt.get("matches", [])
     ):
         raise RuntimeFailure("catalog_smoke_failed")
+    if catalog_sha(path) != digest:
+        raise RuntimeFailure("catalog_changed")
     return {
         "catalog_sha256": digest,
         "records": records,
         "receipts": len(receipts),
         "answer": answer,
         "requests": len(run.responses),
+    }
+
+
+def check_catalog_suite(client, path, max_tokens):
+    """Compare live tool receipts with pinned ENGINE9 records and report verdicts only."""
+    original_sha = catalog_sha(path)
+    equipment = "reference.source_equipment"
+    dagger = "rpg_equipment_83bd20147189e759f2ff4994"
+    sword = "rpg_equipment_ecf4ebc5ee3a1fe93cc615ef"
+    lanterns = ["rpg_equipment_e179a13e7f482ef8859e3560", "rpg_equipment_e442fa19ee4335dc1a74e255"]
+    potion = "rpg_equipment_62ffe704555a7fa20f63dcd8"
+    lookups = (
+        ("exact_name", "КИНЖАЛ", equipment, 1, "matches", [dagger]),
+        ("sword_by_category", "длинный меч", equipment, 1, "matches", [sword]),
+        ("sword_alias", "полуторный меч", "", 1, "matches", [sword]),
+        (
+            "pack_alias",
+            "походный рюкзак",
+            "",
+            1,
+            "matches",
+            ["rpg_equipment_4212969cb7c4fdf917ff33b2"],
+        ),
+        ("lantern_locations", "фонарь", equipment, 2, "ambiguous", lanterns),
+        ("oil_lantern_alias", "масляный фонарь", equipment, 2, "ambiguous", lanterns),
+        ("potion_by_category", "зелье лечения", equipment, 1, "matches", [potion]),
+        (
+            "name_in_several_categories",
+            "зелье лечения",
+            "",
+            3,
+            "ambiguous",
+            [
+                potion,
+                "rpg_index_2ce09aa16343703fcb006954",
+                "rpg_index_72e89e0dc32473fcdd5d0137",
+            ],
+        ),
+        ("not_found", "missing_dnd_ncfu_814d", equipment, 5, "no_match", []),
+        ("wrong_category", dagger, "reference.source_creature", 1, "no_match", []),
+    )
+    cases = []
+    tools = catalog_tools(path)
+    system = {
+        "role": "system",
+        "content": (
+            "Это проверка настоящих функций ENGINE9. Перед итогом выполни точный вызов "
+            "инструмента с заданными аргументами. После результатов верни только JSON-массив "
+            "ID из квитанций. Сохраняй порядок, без дубликатов, Markdown и других полей."
+        ),
+    }
+
+    def run(name, prompt, expected_steps, expected_ids, category=""):
+        stats = {"case": name, "passed": False}
+        try:
+            exchange = complete_with_tools(
+                client,
+                [system, {"role": "user", "content": prompt}],
+                tools,
+                max_tokens=min(max_tokens, 2048),
+                timeout=120,
+            )
+            steps, records = [], []
+            for item in exchange.transcript:
+                if item["role"] != "tool":
+                    continue
+                receipt = json.loads(item["content"])
+                batch = [receipt["record"]] if "record" in receipt else receipt.get("matches", [])
+                steps.append((receipt["status"], [record["id"] for record in batch]))
+                records.extend(batch)
+            stats["requests"] = len(exchange.responses)
+            stats["passed"] = (
+                steps == expected_steps
+                and json.loads(exchange.final.content or "") == expected_ids
+                and all(record["revision"] == 1 for record in records)
+                and (not category or all(record["category"] == category for record in records))
+            )
+            if not stats["passed"]:
+                stats["error"] = "unexpected_receipt_or_answer"
+        except RuntimeFailure as exc:
+            stats["error"] = exc.code
+        except (TypeError, ValueError):
+            stats["error"] = "invalid_final_json"
+        cases.append(stats)
+
+    for name, query, category, limit, status, ids in lookups:
+        args = {"query": query, "limit": limit}
+        if category:
+            args["category"] = category
+        run(
+            name,
+            "Выполни catalog_lookup " + json.dumps(args, ensure_ascii=False),
+            [(status, ids)],
+            ids,
+            category if status != "no_match" else "",
+        )
+    run(
+        "read_returned_revision",
+        "Сначала выполни catalog_lookup для «Кинжал» в reference.source_equipment с limit=1. "
+        "Затем вызови catalog_get с ID и revision из результата поиска.",
+        [("matches", [dagger]), ("match", [dagger])],
+        [dagger],
+        equipment,
+    )
+    run(
+        "missing_revision",
+        f"Выполни catalog_get с id={dagger} и revision=999999.",
+        [("no_match", [])],
+        [],
+    )
+    if catalog_sha(path) != original_sha:
+        raise RuntimeFailure("catalog_changed")
+    return {
+        "mode": "native",
+        "catalog_sha256": original_sha,
+        "cases": cases,
+        "passed": sum(case["passed"] for case in cases),
     }
 
 
@@ -120,8 +246,13 @@ def main():
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--catalog", type=Path, help="Also verify live tools against ENGINE9")
     parser.add_argument("--catalog-sha256", default=ENGINE9_CATALOG_SHA256)
+    parser.add_argument(
+        "--catalog-suite", action="store_true", help="Run the live ENGINE9 case suite"
+    )
     parser.add_argument("--context-probe-words", type=int, help="Padding words for a live probe")
     args = parser.parse_args()
+    if args.catalog_suite and args.catalog is None:
+        parser.error("--catalog-suite requires --catalog")
     report = {"status": "FAIL", "model": args.model}
     try:
         client = LMStudioClient(ModelConfig(model=args.model, endpoint=args.endpoint))
@@ -156,6 +287,11 @@ def main():
             report["catalog_tool"] = check_catalog(
                 client, args.catalog, args.max_tokens, args.catalog_sha256
             )
+        if args.catalog_suite:
+            suite = check_catalog_suite(client, args.catalog, args.max_tokens)
+            report["catalog_suite"] = suite
+            if suite["passed"] != len(suite["cases"]):
+                raise RuntimeFailure("catalog_suite_failed")
         report["status"] = "PASS"
     except RuntimeFailure as exc:
         report["error"] = exc.code

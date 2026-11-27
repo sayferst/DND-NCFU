@@ -6,7 +6,37 @@ from pathlib import Path
 
 from rpg_vkr.model_runtime.lmstudio import RuntimeFailure
 from rpg_vkr.model_runtime.tools import ReadTool
+from rpg_vkr.world_library.model import normalized
 from rpg_vkr.world_library.store import Library
+
+EQUIPMENT = "reference.source_equipment"
+EQUIPMENT_ALIASES = {
+    "походный рюкзак": ("рюкзак",),
+    "полуторный меч": ("длинный меч",),
+    "масляный фонарь": ("фонарь, закрытый", "фонарь, направленный"),
+}
+
+
+def _card_name(record):
+    return normalized(record["name"]).rsplit(" · ", 1)[0]
+
+
+def _lookup_name(library, query, category, limit):
+    term = normalized(query)
+    aliases = EQUIPMENT_ALIASES.get(term)
+    if aliases and (not category or EQUIPMENT == category or EQUIPMENT.startswith(category + ".")):
+        candidates = []
+        for name in aliases:
+            candidates.extend(
+                record
+                for record in library.search(name, EQUIPMENT, limit, prefer_name=True)
+                if _card_name(record) == name
+            )
+        if candidates:
+            return candidates, len(candidates) > 1
+    records = library.search(query, category, limit, prefer_name=True)
+    exact_names = [record for record in records if _card_name(record) == term]
+    return records, len(exact_names or records) > 1
 
 
 def catalog_tools(path):
@@ -37,6 +67,7 @@ def catalog_tools(path):
         try:
             with closing(Library(sqlite3.connect(uri, uri=True, timeout=0.15))) as library:
                 # One snapshot for search results and their revisions.
+                library.execute("PRAGMA query_only=ON")
                 library.execute("BEGIN")
                 try:
                     exact = library.get(query.strip())
@@ -51,12 +82,14 @@ def catalog_tools(path):
                         or exact_category.startswith(category + ".")
                         else []
                     )
+                    ambiguous = False
                 else:
-                    records = library.search(query, category, limit)
-                matches = [card(library, record) for record in records]
+                    records, ambiguous = _lookup_name(library, query, category, max(limit, 2))
+                matches = [card(library, record) for record in records[:limit]]
         except sqlite3.Error as exc:
             raise RuntimeFailure("catalog_unavailable") from exc
-        return {"status": "matches" if matches else "no_match", "matches": matches}
+        status = "ambiguous" if ambiguous else "matches" if matches else "no_match"
+        return {"status": status, "matches": matches}
 
     def get(args):
         identifier = args.get("id")
@@ -70,6 +103,7 @@ def catalog_tools(path):
             raise RuntimeFailure("invalid_tool_arguments")
         try:
             with closing(Library(sqlite3.connect(uri, uri=True, timeout=0.15))) as library:
+                library.execute("PRAGMA query_only=ON")
                 library.execute("BEGIN")
                 record = library.get(identifier, revision)
                 result = card(library, record, revision)

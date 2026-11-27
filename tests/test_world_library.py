@@ -134,6 +134,33 @@ def test_complete_equipment_index_and_visual_variants(library):
     assert "бескостная" in appearance("a", "Слизь", "слизь", "большая")
 
 
+def test_model_catalog_prioritizes_names_and_reports_alias_ambiguity(library, tmp_path):
+    from rpg_vkr.world_library.model_tools import catalog_tools
+
+    library.import_records(equipment_records())
+    path = tmp_path / "library.sqlite3"
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+    tools = catalog_tools(path)
+    equipment = "reference.source_equipment"
+
+    def lookup(query, category="", limit=5):
+        return tools["catalog_lookup"].read({"query": query, "category": category, "limit": limit})
+
+    dagger = lookup("  КИНЖАЛ ", limit=1)
+    assert dagger["status"] == "matches"
+    assert dagger["matches"][0]["id"] == "rpg_equipment_83bd20147189e759f2ff4994"
+    for query, source_name in (("походный рюкзак", "Рюкзак"), ("полуторный меч", "Длинный меч")):
+        result = lookup(query, equipment)
+        assert result["status"] == "matches"
+        (match,) = result["matches"]
+        assert match["category"] == equipment
+        version = tools["catalog_get"].read({"id": match["id"], "revision": match["revision"]})
+        assert version["record"]["source_name"] == source_name
+    assert lookup("масляный фонарь", equipment, limit=1)["status"] == "ambiguous"
+    assert lookup("масляный фонарь", "reference.source_creature")["status"] == "no_match"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+
+
 @pytest.mark.parametrize(
     "mutation", ["boolean_number", "missing", "unknown", "excess_damage", "currency", "nonfinite"]
 )

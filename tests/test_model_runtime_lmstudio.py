@@ -76,7 +76,9 @@ def test_tool_exchange_links_receipt_and_rejects_unregistered_handlers(name):
             parse_completion(completion()),
         ]
     )
-    client = SimpleNamespace(complete=lambda messages, **options: next(responses))
+    client = SimpleNamespace(
+        config=ModelConfig(), complete=lambda messages, **options: next(responses)
+    )
     reads = []
     tool = ReadTool("Lookup", {"type": "object"}, lambda args: reads.append(args) or {"ok": True})
     messages = [{"role": "user", "content": "lookup"}]
@@ -94,6 +96,34 @@ def test_tool_exchange_links_receipt_and_rejects_unregistered_handlers(name):
         }
         assert run.final.content == "ok"
     assert len(messages) == 1
+
+
+def test_tool_exchange_uses_one_deadline_for_all_requests(monkeypatch):
+    clock = [10.0]
+    monkeypatch.setattr("rpg_vkr.model_runtime.tools.time.monotonic", lambda: clock[0])
+    call = {"id": "first", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    deadlines = []
+
+    def complete(messages, *, max_tokens, tools, deadline):
+        deadlines.append(deadline)
+        clock[0] += 2
+        return (
+            parse_completion(completion("tool_calls", None, tool_calls=[call]))
+            if len(deadlines) == 1
+            else parse_completion(completion())
+        )
+
+    client = SimpleNamespace(complete=complete)
+    tool = ReadTool("Lookup", {"type": "object"}, lambda args: {"ok": True})
+    with pytest.raises(RuntimeFailure, match="tool_deadline"):
+        complete_with_tools(
+            client,
+            [{"role": "user", "content": "lookup"}],
+            {"lookup": tool},
+            max_tokens=100,
+            timeout=3,
+        )
+    assert deadlines == [13.0, 13.0]
 
 
 def test_loopback_http_roundtrip():
