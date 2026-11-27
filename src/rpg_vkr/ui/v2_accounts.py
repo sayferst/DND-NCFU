@@ -144,6 +144,17 @@ class Login(QDialog):
         self.accept()
 
 
+def account_save_root(data, profile):
+    name = profile.get("name", "")
+    installation = profile.get("installation", "")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_.-]{3,32}", name):
+        raise AccountError("invalid_response")
+    if not isinstance(installation, str) or not re.fullmatch(r"[0-9a-f]{32}", installation):
+        raise AccountError("invalid_response")
+    # Encoding retains trailing periods and cannot produce a reserved Windows name.
+    return data / "v2-accounts" / installation / name.encode("ascii").hex()
+
+
 def launch(port, data):
     from rpg_vkr.storage.slots import SaveSlots
     from rpg_vkr.ui.main_window import MainWindow
@@ -162,11 +173,7 @@ def launch(port, data):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
         profile = dialog.profile
-    name = profile.get("name", "")
-    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_.-]{3,32}", name):
-        raise AccountError("invalid_response")
-    # Prefix preserves valid logins such as "con" as ordinary directories on Windows.
-    root = data / "v2-accounts" / ("account_" + name)
+    root = account_save_root(data, profile)
     window = MainWindow(saves=SaveSlots(root / "saves"), multiline_chat=True)
     window.account_access = CampaignAccess(window, client, path, profile)
     window.account_access.install()

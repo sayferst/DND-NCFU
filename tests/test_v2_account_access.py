@@ -16,7 +16,7 @@ from test_adventure import hero, started
 from rpg_vkr.account_client import AccountClient, AccountError
 from rpg_vkr.storage.slots import SaveSlots
 from rpg_vkr.ui.main_window import MainWindow
-from rpg_vkr.ui.v2_accounts import CampaignAccess
+from rpg_vkr.ui.v2_accounts import CampaignAccess, account_save_root
 from rpg_vkr.ui.workspace_tools import HistoryTextEdit
 from server.campaign_accounts import HOUR_MS, LEASE_MS, CampaignAccounts
 from server.gateway import Denied
@@ -41,6 +41,21 @@ def service(tmp_path):
     admin = accounts.login("owner", PASSWORD)["token"]
     player = accounts.login(" PLAYER ", PASSWORD)["token"]
     return accounts, clock, admin, player
+
+
+def test_save_namespace_survives_restart_and_isolates_windows_aliases(service, tmp_path):
+    accounts, clock, _, player = service
+    first = account_save_root(tmp_path, accounts.profile(player))
+    first.mkdir(parents=True)
+    accounts.register("player.", PASSWORD, PASSWORD)
+    dotted = account_save_root(tmp_path, accounts.login("player.", PASSWORD))
+    dotted.mkdir(parents=True)
+    assert not first.samefile(dotted)
+    restarted = CampaignAccounts(accounts.path, clock=clock)
+    assert account_save_root(tmp_path, restarted.profile(player)) == first
+    other = CampaignAccounts(tmp_path / "separate.sqlite3", clock=clock)
+    other.register("player", PASSWORD, PASSWORD)
+    assert account_save_root(tmp_path, other.login("player", PASSWORD)) != first
 
 
 def test_lease_is_authoritative_and_caps_crash_billing(service):
@@ -186,14 +201,18 @@ def test_server_serializes_two_campaign_requests_and_pauses_confirmed_wait(servi
     second = accounts.login("second", PASSWORD)["token"]
     accounts.grant(admin, "player", 100, "grant-00004", "testing")
     accounts.grant(admin, "second", 100, "grant-00005", "testing")
-    accounts.start(player, "world-one", "lease-one")
-    accounts.start(second, "world-two", "lease-two")
     first_started, release = threading.Event(), threading.Event()
     requests = []
 
     class Model(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def do_GET(self):
+            assert self.path == "/api/v1/models"
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"models":[{"key":"gemma"}]}')
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -237,6 +256,13 @@ def test_server_serializes_two_campaign_requests_and_pauses_confirmed_wait(servi
                 conn.close()
 
         try:
+            client = AccountClient(gateway.server_port)
+            with pytest.raises(AccountError, match="session_invalid"):
+                client.call("model-list")
+            client.token = player
+            assert client.call("model-list") == {"models": [{"key": "gemma"}]}
+            accounts.start(player, "world-one", "lease-one")
+            accounts.start(second, "world-two", "lease-two")
             first = pool.submit(send, player, "lease-one", "first")
             assert first_started.wait(5)
             second_result = pool.submit(send, second, "lease-two", "second")

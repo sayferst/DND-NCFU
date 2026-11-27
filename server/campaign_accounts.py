@@ -49,6 +49,9 @@ class CampaignAccounts:
                 raise ValueError("A different database already exists at the account path")
             db.execute(f"PRAGMA application_id={APPLICATION_ID}")
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS installation(
+                    id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS account(
                     name TEXT PRIMARY KEY,
                     role TEXT NOT NULL CHECK(role IN ('ADMIN','TESTER','USER')),
@@ -85,6 +88,8 @@ class CampaignAccounts:
                 CREATE UNIQUE INDEX IF NOT EXISTS open_time_request
                     ON time_request(account) WHERE status='pending';
             """)
+            db.execute("INSERT OR IGNORE INTO installation VALUES(1,?)", (secrets.token_hex(16),))
+            self.installation = db.execute("SELECT identity FROM installation WHERE id=1").fetchone()[0]
 
     @contextmanager
     def transaction(self):
@@ -163,6 +168,7 @@ class CampaignAccounts:
         ).fetchone()
         return {
             "name": name,
+            "installation": self.installation,
             "role": row["role"],
             "remaining_ms": row["balance"] if row["role"] == "USER" else None,
             "active": dict(active) if active else None,

@@ -24,6 +24,25 @@ class ModelRelay:
         self.pending_lock = threading.Lock()
         self.pending = set()
 
+    def list_models(self, token):
+        self.accounts.profile(token)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        try:
+            connection.request("GET", "/api/v1/models")
+            response = connection.getresponse()
+            limit = 512 * 1024
+            raw = response.read(limit + 1)
+            if response.status != 200 or len(raw) > limit:
+                raise Denied(503, "model_unavailable")
+            value = json.loads(raw)
+            if not isinstance(value, dict) or not isinstance(value.get("models"), list):
+                raise Denied(503, "model_unavailable")
+            return value
+        except (OSError, http.client.HTTPException, ValueError, RecursionError) as exc:
+            raise Denied(503, "model_unavailable") from exc
+        finally:
+            connection.close()
+
     def complete(self, token, lease, payload):
         if (
             not isinstance(payload, dict)
@@ -186,6 +205,7 @@ class AccountServer(ThreadingHTTPServer):
         self.accounts = accounts
         self.model = ModelRelay(accounts, model_port)
         self.routes = routes(accounts)
+        self.routes["model-list"] = (self.model.list_models, (), True)
         self.slots = threading.BoundedSemaphore(16)
         super().__init__(("127.0.0.1", port), Handler)
 

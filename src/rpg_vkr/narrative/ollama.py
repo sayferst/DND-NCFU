@@ -1119,14 +1119,18 @@ class OllamaClient(QObject):
     def _send_http(self, url, kind, payload, *, remaining_ms=None):
         self._buffer = bytearray()
         relay = self.lmstudio_relay
-        credentials = relay() if relay and self.lmstudio_endpoint and payload is not None else None
+        credentials = relay() if relay and self.lmstudio_endpoint else None
         if credentials:
             port, token, lease = credentials
-            url = f"http://127.0.0.1:{port}/api/v2/accounts/model-chat"
+            endpoint = "model-list" if payload is None else "model-chat"
+            url = f"http://127.0.0.1:{port}/api/v2/accounts/{endpoint}"
+            if payload is None:
+                payload = {}
         request = QNetworkRequest(QUrl(url))
         if credentials:
             request.setRawHeader(b"Authorization", b"Bearer " + token.encode())
-            request.setRawHeader(b"X-DND-Lease", lease.encode())
+            if lease:
+                request.setRawHeader(b"X-DND-Lease", lease.encode())
         if self.cloud:
             request.setRawHeader(
                 QByteArray(b"Authorization"), QByteArray(("Bearer " + self.cloud.key).encode())
