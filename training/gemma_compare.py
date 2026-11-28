@@ -1,8 +1,10 @@
 """Held-out generation checks against projected engine facts, after model selection."""
 
+import argparse
 import json
 import re
 from collections import Counter
+from pathlib import Path
 
 from training.gemma_examples import independent_issue, messages, verify
 
@@ -22,12 +24,6 @@ def grade(row, answer):
         if player.startswith("Смотрю"):
             detail = player.partition("здесь ")[2].strip(".").split()[-1]
             return "pass" if detail[:5].casefold() in text else "missing_observation"
-        place = row["public_context"]["location"].split()[0].casefold()[:5]
-        if place not in text:
-            return "wrong_or_missing_place"
-        duration = re.match(r"Жду здесь (\d+) минут", player)
-        if duration and duration[1] not in re.findall(r"\b\d+\b", text):
-            return "wrong_or_missing_duration"
         return "pass"
     if group.startswith("check-"):
         confirmed = row["public_context"]["confirmed_result"]
@@ -82,3 +78,60 @@ def compare(model, tokenizer, dataset, output):
                 stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
                 stream.flush()
     return counts
+
+
+def runtime(dataset, model, output, limit):
+    from rpg_vkr.model_runtime import LMStudioClient, ModelConfig, RuntimeFailure
+    from rpg_vkr.model_runtime.lmstudio import build_payload, loaded_model_details, parse_completion
+
+    _, splits = verify(dataset)
+    client = LMStudioClient(ModelConfig(model=model, timeout=120))
+    details = loaded_model_details(client._request("/api/v1/models"))
+    if model not in details:
+        raise ValueError("The selected LM Studio model must already be loaded")
+    verdicts = {split: Counter() for split in ("test", "ood")}
+    with output.open("x", encoding="utf-8") as stream:
+        for split in verdicts:
+            population = sorted(splits[split], key=lambda r: r["group_id"] + r["sample_id"])
+            stride = max(1, len(population) // limit)
+            for row in population[::stride][:limit]:
+                payload = build_payload(
+                    client.config, messages(row), max_tokens=384, temperature=0.0
+                )
+                if details[model].reasoning_off:
+                    payload["reasoning_effort"] = "none"
+                try:
+                    result = parse_completion(client._request("/v1/chat/completions", payload))
+                    answer = result.content or ""
+                    verdict = grade(row, answer)
+                except RuntimeFailure as error:
+                    answer, verdict = "", error.code
+                verdicts[split][verdict] += 1
+                record = {
+                    "split": split,
+                    "model": model,
+                    "sample_id": row["sample_id"],
+                    "verdict": verdict,
+                    "answer": answer,
+                }
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+                stream.flush()
+    return verdicts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", required=True, type=Path)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--limit", type=int, default=12)
+    args = parser.parse_args()
+    if not 1 <= args.limit <= 200:
+        parser.error("--limit must be between 1 and 200")
+    print(
+        json.dumps(runtime(args.dataset, args.model, args.output, args.limit), ensure_ascii=False)
+    )
+
+
+if __name__ == "__main__":
+    main()

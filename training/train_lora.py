@@ -343,11 +343,6 @@ def train(config, *, smoke=False, resume=None):
     model.load_adapter(output, adapter_name="reload_check", is_trainable=False)
     model.delete_adapter("reload_check")
     adapter = output / "adapter_model.safetensors"
-    semantic = {}
-    if gemma and not smoke and config.get("semantic_eval"):
-        from training.gemma_compare import compare
-
-        semantic = compare(model, tokenizer, Path(config["dataset"]), output)
     manifest = {
         "config": config,
         "global_step": trainer.state.global_step,
@@ -361,7 +356,7 @@ def train(config, *, smoke=False, resume=None):
         "model_revision": config["revision"],
         "best_checkpoint": trainer.state.best_model_checkpoint,
         "held_out_loss": held_out,
-        "held_out_generation": semantic,
+        "held_out_generation": {},
         "training_examples": len(encoded),
         "validation_examples": len(parts["val"]),
         "test_examples_used_for_training": 0,
@@ -374,7 +369,15 @@ def train(config, *, smoke=False, resume=None):
             "vram_bytes": torch.cuda.get_device_properties(0).total_memory,
         },
     }
-    (output / "training-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    report = output / "training-manifest.json"
+    report.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    if gemma and not smoke and config.get("semantic_eval"):
+        from training.gemma_compare import compare
+
+        manifest["held_out_generation"] = compare(model, tokenizer, Path(config["dataset"]), output)
+        pending = output / "training-manifest.json.tmp"
+        pending.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        pending.replace(report)
     return manifest
 
 

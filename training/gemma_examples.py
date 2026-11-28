@@ -120,9 +120,23 @@ def independent_issue(row):
     answer = row["assistant_reply"]
     if len(answer.split()) > 70 or re.search(r"[`]|<\|", answer):
         return "format_or_length"
+    if re.search(
+        r"\b(?:damaged|partial|success|failed|inventory|TASK_RESULT)\b", answer, flags=re.IGNORECASE
+    ):
+        return "raw_engine_label"
     offered = messages(row)[-1]["content"]
-    if set(re.findall(r"\b\d+\b", answer)) - set(re.findall(r"\b\d+\b", offered)):
+    numbers = set(re.findall(r"\b\d+\b", answer))
+    if numbers - set(re.findall(r"\b\d+\b", offered)):
         return "unsupported_number"
+    if row["group_id"].startswith("region-"):
+        player = row["player_message"]
+        duration = re.match(r"Жду здесь (\d+) минут", player)
+        if duration and duration[1] not in numbers:
+            return "wrong_or_missing_duration"
+        if duration or player.startswith("Иду"):
+            place = row["public_context"]["location"].split()[0].casefold()[:5]
+            if place not in answer.casefold():
+                return "wrong_or_missing_place"
     return None
 
 
