@@ -6,6 +6,7 @@ import tempfile
 import time
 from copy import deepcopy
 from dataclasses import asdict
+from itertools import islice
 from pathlib import Path
 from random import Random
 
@@ -36,7 +37,8 @@ CASES = (
 def scenario(case, *, variant=None, extra_places=()):
     natural = {"bow_damage": 3, "bow_partial": 12, "bow_success": 20}.get(case, 20)
     seeds = (n for n in range(10000) if Random(n).randint(1, 20) == natural)
-    seed = next(seeds) if variant is None else [next(seeds) for _ in range(1 + variant)][-1]
+    start = 0 if variant is None else variant
+    seed = next(islice(seeds, start, None))
     class_id = "mage" if case == "coins" else "archer"
     modifiers = dict(zip(ABILITY_NAMES, CLASSES[class_id][3], strict=True))
     if variant is not None:

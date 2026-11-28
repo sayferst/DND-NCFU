@@ -17,8 +17,7 @@ def load_splits(config):
     if config.get("dataset_policy") == "gemma-engine-pilot-v1":
         from training.gemma_examples import verify
 
-        manifest, checked = verify(root)
-        splits = {part: checked[part] for part in ("train", "val", "test")}
+        manifest, splits = verify(root)
     elif config.get("dataset_policy") == "fireball-augmented-v1":
         from training.fireball import verify
 

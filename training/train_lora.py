@@ -281,6 +281,11 @@ def train(config, *, smoke=False, resume=None):
     from transformers import EarlyStoppingCallback, TrainerCallback
 
     class FiniteLoss(TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            if gemma and not smoke and state.global_step == state.max_steps:
+                control.should_evaluate = True
+                control.should_save = True
+
         def on_log(self, args, state, control, logs=None, **kwargs):
             validate_losses(logs or {})
 
@@ -318,11 +323,31 @@ def train(config, *, smoke=False, resume=None):
         )
     result = trainer.train(resume_from_checkpoint=resume)
     validate_losses(result.metrics)
+    held_out = {}
+    if gemma and not smoke:
+        for split in ("test", "ood"):
+            with model.disable_adapter():
+                base = trainer.evaluate(
+                    eval_dataset=parts[split], metric_key_prefix=f"{split}_base"
+                )
+            adapted = trainer.evaluate(
+                eval_dataset=parts[split], metric_key_prefix=f"{split}_adapter"
+            )
+            held_out[split] = {
+                "examples": len(parts[split]),
+                "base_loss": base[f"{split}_base_loss"],
+                "adapter_loss": adapted[f"{split}_adapter_loss"],
+            }
     model.save_pretrained(output, safe_serialization=True)
     tokenizer.save_pretrained(output)
     model.load_adapter(output, adapter_name="reload_check", is_trainable=False)
     model.delete_adapter("reload_check")
     adapter = output / "adapter_model.safetensors"
+    semantic = {}
+    if gemma and not smoke and config.get("semantic_eval"):
+        from training.gemma_compare import compare
+
+        semantic = compare(model, tokenizer, Path(config["dataset"]), output)
     manifest = {
         "config": config,
         "global_step": trainer.state.global_step,
@@ -334,6 +359,9 @@ def train(config, *, smoke=False, resume=None):
         "checkpoint_reloaded": bool(resume),
         "resumed_from": resume,
         "model_revision": config["revision"],
+        "best_checkpoint": trainer.state.best_model_checkpoint,
+        "held_out_loss": held_out,
+        "held_out_generation": semantic,
         "training_examples": len(encoded),
         "validation_examples": len(parts["val"]),
         "test_examples_used_for_training": 0,
