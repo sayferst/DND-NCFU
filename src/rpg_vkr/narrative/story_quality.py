@@ -157,6 +157,14 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
             re.I,
         ):
             issues.append("Атака не подтвердила гибель. Сохрани состояние цели из квитанции.")
+    if resolution and not any(entry.get("defeated") for entry in resolution) and re.search(
+        r"\b(?:лиши\w*\b[^.!?\n]{0,45}\bсознани\w*|"
+        r"потер\w*\s+сознание|сознание\s+(?:угаса\w*|гас\w*)|"
+        r"без\s+сознания|погружа\w*\s+в\s+глубокий\s+шок)\b",
+        prose,
+        re.I,
+    ):
+        issues.append("Движок не подтвердил потерю сознания от этой атаки.")
     receipt = campaign.get("receipt") or {}
     steps = {step["operation"]: step["status"] for step in receipt.get("steps", ())}
     if steps.get("take") in {"failed", "not_executed"} and re.search(

@@ -314,3 +314,10 @@ def test_fallback_preserves_failed_take_and_incomplete_inspection():
     assert "остаётся на ногах" in checked_result_fallback(
         {"resolution": [{"hit": True, "death": False, "defeated": False}]}
     )
+    with pytest.raises(ValueError, match="потерю сознания"):
+        check_story_quality(
+            "Удар достаточно силён, чтобы лишить Писаря сознания.",
+            build_frame(courtyard(12)),
+            "Атакую писаря.",
+            campaign={"resolution": [{"hit": True, "rolled": True, "defeated": False}]},
+        )
