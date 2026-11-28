@@ -18,7 +18,15 @@ def preflight(config):
     manifest = json.loads((data / "manifest.json").read_text(encoding="utf-8"))
     if config.get("dataset_policy") == "source-gm-research-v1":
         return "BLOCKED_DATA: source research corpus requires complete bilingual and meaning review"
-    if config.get("dataset_policy") == "fireball-augmented-v1":
+    if config.get("dataset_policy") == "gemma-engine-pilot-v1":
+        from training.gemma_examples import verify
+
+        try:
+            verify(data)
+        except (ValueError, OSError, KeyError, TypeError):
+            return "BLOCKED_DATA: invalid verified Gemma pilot"
+        expected_status = "GEMMA_PILOT_READY"
+    elif config.get("dataset_policy") == "fireball-augmented-v1":
         from training.fireball import verify
 
         try:
@@ -100,6 +108,22 @@ def run_signature(config):
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
 
+def gemma_checkpoint_files(checkpoint):
+    names = (
+        "adapter_config.json",
+        "adapter_model.safetensors",
+        "optimizer.pt",
+        "scheduler.pt",
+        "rng_state.pth",
+        "trainer_state.json",
+    )
+    hashes = {}
+    for name in names:
+        with (checkpoint / name).open("rb") as stream:
+            hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return hashes
+
+
 def validate_resume(config, checkpoint, *, smoke=None):
     output = Path(config["output"]).resolve()
     checkpoint = Path(checkpoint).resolve()
@@ -111,6 +135,10 @@ def validate_resume(config, checkpoint, *, smoke=None):
         raise ValueError("Changed run configuration or checkpoint without actual steps")
     if smoke is not None and provenance.get("smoke") is not smoke:
         raise ValueError("Cannot change smoke/full mode when resuming")
+    if config.get("model_family") == "gemma4_unified":
+        sealed = json.loads((checkpoint / "complete.json").read_text(encoding="utf-8"))
+        if sealed != {"step": state["global_step"], "sha256": gemma_checkpoint_files(checkpoint)}:
+            raise ValueError("Gemma checkpoint failed its completeness check")
     return str(checkpoint)
 
 
@@ -174,7 +202,21 @@ def train(config, *, smoke=False, resume=None):
     if smoke:
         encoded = smoke_samples(encoded)
         validation = smoke_samples(validation)
-    model = AutoModelForCausalLM.from_pretrained(
+    gemma = config.get("model_family") == "gemma4_unified"
+    loader = AutoModelForCausalLM
+    load_options = {}
+    target_modules = config["target_modules"]
+    if gemma:
+        from transformers import Gemma4UnifiedForConditionalGeneration
+
+        loader = Gemma4UnifiedForConditionalGeneration
+        load_options["dtype"] = torch.bfloat16
+        target_modules = (
+            r"model\.language_model\.layers\.\d+\.self_attn\.(?:"
+            + "|".join(re.escape(name) for name in target_modules)
+            + ")"
+        )
+    model = loader.from_pretrained(
         config["model_path"],
         local_files_only=True,
         trust_remote_code=False,
@@ -185,25 +227,32 @@ def train(config, *, smoke=False, resume=None):
             bnb_4bit_use_double_quant=config.get("double_quant", False),
         ),
         device_map={"": 0},
+        **load_options,
     )
     validate_lora_modules(model, config)
-    model = prepare_model_for_kbit_training(model)
+    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=not gemma)
+    if gemma:
+        model.get_input_embeddings().to(torch.bfloat16)
     if config.get("gradient_checkpointing"):
-        model.gradient_checkpointing_enable()
-        model.config.use_cache = False
+        model.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs={"use_reentrant": False} if gemma else None
+        )
+        text_config = model.config.get_text_config() if gemma else model.config
+        text_config.use_cache = False
     model = get_peft_model(
         model,
         LoraConfig(
             r=config["lora_r"],
             lora_alpha=config["lora_alpha"],
             lora_dropout=config["lora_dropout"],
-            target_modules=config["target_modules"],
+            target_modules=target_modules,
             task_type="CAUSAL_LM",
         ),
     )
+    checkpoint_steps = 1 if smoke else config.get("save_steps", 25)
     args = TrainingArguments(
         output_dir=str(output),
-        max_steps=2 if smoke else -1,
+        max_steps=2 if smoke else config.get("max_steps", -1),
         num_train_epochs=config["epochs"],
         per_device_train_batch_size=config["batch_size"],
         per_device_eval_batch_size=1,
@@ -211,18 +260,25 @@ def train(config, *, smoke=False, resume=None):
         logging_nan_inf_filter=False,
         gradient_accumulation_steps=1 if smoke else config["gradient_accumulation"],
         learning_rate=config["learning_rate"],
+        optim=config.get("optimizer", "adamw_torch"),
+        max_grad_norm=config.get("max_grad_norm", 1.0),
+        weight_decay=config.get("weight_decay", 0.0),
+        warmup_steps=config.get("warmup_steps", 0),
+        lr_scheduler_type=config.get("lr_scheduler_type", "linear"),
         seed=config["seed"],
         bf16=True,
         report_to=[],
         save_strategy="steps",
-        save_steps=1 if smoke else config.get("save_steps", 25),
-        save_total_limit=2,
+        save_steps=checkpoint_steps,
+        save_total_limit=2 if smoke else config.get("save_total_limit", 2),
         logging_steps=1,
-        eval_strategy="steps" if smoke else "epoch",
-        eval_steps=1 if smoke else None,
+        eval_strategy="steps" if smoke or gemma else "epoch",
+        eval_steps=checkpoint_steps if smoke or gemma else None,
+        load_best_model_at_end=gemma and not smoke,
+        metric_for_best_model="eval_loss" if gemma and not smoke else None,
     )
 
-    from transformers import TrainerCallback
+    from transformers import EarlyStoppingCallback, TrainerCallback
 
     class FiniteLoss(TrainerCallback):
         def on_log(self, args, state, control, logs=None, **kwargs):
@@ -231,13 +287,26 @@ def train(config, *, smoke=False, resume=None):
         def on_evaluate(self, args, state, control, metrics=None, **kwargs):
             validate_losses(metrics or {})
 
+        def on_save(self, args, state, control, **kwargs):
+            if gemma:
+                checkpoint = output / f"checkpoint-{state.global_step}"
+                seal = {"step": state.global_step, "sha256": gemma_checkpoint_files(checkpoint)}
+                pending = checkpoint / "complete.json.tmp"
+                pending.write_text(json.dumps(seal, indent=2), encoding="utf-8")
+                pending.replace(checkpoint / "complete.json")
+
+    callbacks = [FiniteLoss()]
+    if gemma and not smoke:
+        callbacks.append(
+            EarlyStoppingCallback(early_stopping_patience=3, early_stopping_threshold=0.001)
+        )
     trainer = Trainer(
         model=model,
         args=args,
         train_dataset=encoded,
         eval_dataset=validation,
         data_collator=DataCollatorForSeq2Seq(tokenizer, padding=True, label_pad_token_id=-100),
-        callbacks=[FiniteLoss()],
+        callbacks=callbacks,
     )
     if not resume:
         output.mkdir(parents=True, exist_ok=True)

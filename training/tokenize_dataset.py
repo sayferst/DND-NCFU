@@ -14,7 +14,12 @@ CONTROL_TOKENS = ("<|im_start|>", "<|im_end|>", "<s>", "</s>")
 
 def load_splits(config):
     root = Path(config["dataset"])
-    if config.get("dataset_policy") == "fireball-augmented-v1":
+    if config.get("dataset_policy") == "gemma-engine-pilot-v1":
+        from training.gemma_examples import verify
+
+        manifest, checked = verify(root)
+        splits = {part: checked[part] for part in ("train", "val", "test")}
+    elif config.get("dataset_policy") == "fireball-augmented-v1":
         from training.fireball import verify
 
         manifest, splits = verify(root)
@@ -46,6 +51,10 @@ def load_splits(config):
 
 
 def messages_for(row):
+    if row.get("producer") == "gemma-4-12b-it-qat":
+        from training.gemma_examples import messages
+
+        return messages(row)
     if row.get("schema_version") == "gm-source-research-v1":
         # This also permits research-only CPU audits. train_lora.preflight blocks its policy.
         return row["messages"]
@@ -97,15 +106,37 @@ def encode_rows(tokenizer, rows, config):
             return_dict=False,
             **template_arguments(config),
         )
-        if config.get("model_family") == "faun_mistral_nemo":
+        if config.get("model_family") == "gemma4_unified":
+            options = {"tokenize": False, **template_arguments(config)}
+            prompt_text = tokenizer.apply_chat_template(
+                messages, add_generation_prompt=True, **options
+            )
+            completed_text = tokenizer.apply_chat_template(
+                messages + [{"role": "assistant", "content": row["assistant_reply"]}],
+                add_generation_prompt=False,
+                **options,
+            )
+            # Gemma's no-thinking generation prefix closes an empty thought channel.
+            # Its rendering of a completed assistant turn omits that empty channel.
+            canonical = prompt_text.removesuffix("<|channel>thought\n<channel|>")
+            if not completed_text.startswith(canonical):
+                raise ValueError("Gemma reply differs from the canonical turn")
+            complete = tokenizer(
+                prompt_text + completed_text[len(canonical) :], add_special_tokens=False
+            )["input_ids"]
+            if complete[: len(prefix)] != prefix:
+                raise ValueError("Gemma generation prompt changed at the answer boundary")
+            answer = complete[len(prefix) :]
+        elif config.get("model_family") == "faun_mistral_nemo":
             complete = tokenizer.apply_chat_template(
                 messages + [{"role": "assistant", "content": row["assistant_reply"]}],
                 tokenize=True,
                 add_generation_prompt=False,
                 return_dict=False,
+                **template_arguments(config),
             )
             if complete[: len(prefix)] != prefix:
-                raise ValueError("Faun chat template does not preserve the generation prefix")
+                raise ValueError("Chat template does not preserve the generation prefix")
             answer = complete[len(prefix) :]
         else:
             answer = tokenizer(row["assistant_reply"], add_special_tokens=False)["input_ids"] + [

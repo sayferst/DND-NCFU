@@ -33,11 +33,16 @@ CASES = (
 )
 
 
-def scenario(case):
+def scenario(case, *, variant=None, extra_places=()):
     natural = {"bow_damage": 3, "bow_partial": 12, "bow_success": 20}.get(case, 20)
-    seed = next(n for n in range(10000) if Random(n).randint(1, 20) == natural)
+    seeds = (n for n in range(10000) if Random(n).randint(1, 20) == natural)
+    seed = next(seeds) if variant is None else [next(seeds) for _ in range(1 + variant)][-1]
     class_id = "mage" if case == "coins" else "archer"
-    char = Character(**dict(zip(ABILITY_NAMES, CLASSES[class_id][3], strict=True)))
+    modifiers = dict(zip(ABILITY_NAMES, CLASSES[class_id][3], strict=True))
+    if variant is not None:
+        names = ("Рада", "Данила", "Злата", "Варвара", "Мирослав", "Агата", "Никита")
+        modifiers["name"] = names[variant % len(names)]
+    char = Character(**modifiers)
     s = UnifiedSession.create(
         char,
         class_id,
@@ -111,6 +116,7 @@ def scenario(case):
                 "parent": "camp",
                 "description": "Открытая дорога.",
             },
+            *extra_places,
         ],
         "definitions": definitions,
         "entities": entities,
@@ -121,8 +127,8 @@ def scenario(case):
     return s
 
 
-def execute_case(case):
-    s = scenario(case)
+def execute_case(case, *, variant=None):
+    s = scenario(case, variant=variant)
     text = {
         "armour_repair": "Ремонтирую сломанный доспех",
         "spear": "Делаю копьё из ясеневого древка",

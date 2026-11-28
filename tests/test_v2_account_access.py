@@ -446,6 +446,9 @@ def test_v2_preferences_apply_cancel_reset_and_restart(qt_app, tmp_path):
     window = MainWindow(saves=saves, multiline_chat=True)
     state = window._session.to_dict()
     try:
+        window.action_input.setText("атаковать стражника")
+        assert "сделает цель враждебной" in window.action_guidance.text()
+        window.action_input.clear()
         window.chat_send_mode.setCurrentIndex(1)
         window.animation_mode.setCurrentIndex(2)
         assert not window.action_input.ctrl_enter

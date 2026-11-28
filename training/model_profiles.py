@@ -21,6 +21,22 @@ def template_arguments(config):
 
 
 def validate_local(config):
+    if config.get("model_family") == "gemma4_unified":
+        root = Path(config["model_path"])
+        data = json.loads((root / "config.json").read_text(encoding="utf-8"))
+        source = json.loads((root / "source-manifest.json").read_text(encoding="utf-8-sig"))
+        weights = next(
+            (item for item in source["files"] if item["file"] == "model.safetensors"), {}
+        )
+        if (
+            data.get("model_type") != "gemma4_unified"
+            or data.get("architectures") != ["Gemma4UnifiedForConditionalGeneration"]
+            or source["revision"] != config["revision"]
+            or weights.get("sha256") != config.get("model_sha256")
+            or (root / "model.safetensors").stat().st_size != weights.get("bytes")
+        ):
+            raise ValueError("Gemma architecture or pinned weight manifest differs")
+        return
     if config.get("model_family") != "faun_mistral_nemo":
         return
     root = Path(config["model_path"])

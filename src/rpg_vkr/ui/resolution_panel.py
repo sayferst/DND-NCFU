@@ -61,7 +61,7 @@ def install_resolution_panel(window, layout):
     panel.addWidget(window.preview_dice_result)
     layout.addWidget(window.resolution_panel)
     window.breakdown_selector.currentIndexChanged.connect(lambda index: show_breakdown(window))
-    window.action_input.textChanged.connect(lambda text: refresh_guidance(window))
+    window.action_input.textChanged.connect(lambda: refresh_guidance(window))
     refresh_resolution_panel(window)
 
 
@@ -95,8 +95,9 @@ def refresh_guidance(window):
     actor_id = actor_id or (session.combat.active if command == "атаковать" else None)
     if session.world.hp == 0:
         text = "Герой выбыл. Загрузите сессию или создайте нового героя."
-        if getattr(session, "gameplay", {}).get("owner_rules_policy") == 1:
-            life = session.gameplay.get("owner_life", {}).get("hero", {})
+        gameplay = session.gameplay or {}
+        if gameplay.get("owner_rules_policy") == 1:
+            life = gameplay.get("owner_life", {}).get("hero", {})
             text = (
                 "Герой мёртв. Обычное лечение не воскрешает."
                 if life.get("dead")
