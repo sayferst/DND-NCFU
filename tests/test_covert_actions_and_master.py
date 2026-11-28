@@ -439,6 +439,11 @@ def test_explicit_catalog_creation_requires_a_visible_complete_instance():
     assert definitions[0].properties["weapon"] == "unarmed"
     assert definitions[0].properties["dexterity"] == 10
     assert entities[0].state["hp"] == 4
+    _, renamed = canonical_creation(
+        (otter,), (Entity(otter.id, otter.id, "street", state={"hp": 4}),)
+    )
+    assert renamed[0].id == "otter_type_instance"
+    assert renamed[0].definition_id == otter.id
     with pytest.raises(ValueError, match="в текущем месте"):
         validate_creation(additions, (otter,), (entity,), "yard")
     valve = Definition(

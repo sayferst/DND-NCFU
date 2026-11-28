@@ -253,14 +253,16 @@ def validate_creation(additions, definitions, entities, current):
 
 
 def canonical_creation(definitions, entities):
-    """Fill ordinary actor defaults before recording the proposal in a save."""
+    """Normalize one new instance before the registration is recorded."""
     from dataclasses import replace
 
     from rpg_vkr.domain.character import ABILITY_NAMES
 
     definition, entity = definitions[0], entities[0]
+    if entity.id == definition.id:
+        entity = replace(entity, id=entity.id[:54] + "_instance")
     if definition.kind != "actor":
-        return definitions, entities
+        return definitions, (entity,)
     beast = "creatures" in definition.categories
     defaults = dict.fromkeys(ABILITY_NAMES, 10)
     if beast:
