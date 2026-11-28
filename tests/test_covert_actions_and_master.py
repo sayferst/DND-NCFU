@@ -12,6 +12,7 @@ from rpg_vkr.domain.receipts import receipt
 from rpg_vkr.domain.unified import CLASSES
 from rpg_vkr.narrative.actions import explicit_attack
 from rpg_vkr.narrative.catalog_protocol import (
+    canonical_creation,
     creation_messages,
     creation_schema,
     explicit_creation,
@@ -433,5 +434,10 @@ def test_explicit_catalog_creation_requires_a_visible_complete_instance():
     entity = Entity("otter", otter.id, "street", state={"hp": 4})
     additions = {"reason": "Выдра вынырнула под мостом"}
     validate_creation(additions, (otter,), (entity,), "street")
+    definitions, entities = canonical_creation((otter,), (entity,))
+    assert definitions[0].properties["intelligence"] == 3
+    assert definitions[0].properties["weapon"] == "unarmed"
+    assert definitions[0].properties["dexterity"] == 10
+    assert entities[0].state["hp"] == 4
     with pytest.raises(ValueError, match="в текущем месте"):
         validate_creation(additions, (otter,), (entity,), "yard")

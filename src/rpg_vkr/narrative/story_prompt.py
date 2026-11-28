@@ -190,6 +190,8 @@ def render_context(context):
             f"Хозяйство региона. Кто живёт: {economy['inhabitants']}. "
             f"Чем живут: {economy['livelihood']}. Ресурсы региона: "
             + ", ".join(economy["resources"])
+            + (". Ввозят: " + ", ".join(economy["imports"]) if economy.get("imports") else "")
+            + (". Вывозят: " + ", ".join(economy["exports"]) if economy.get("exports") else "")
             + ". Товар в наличии, актуальную цену и оплаченные сделки подтверждает движок."
         )
     if context.get("proposed_memories"):

@@ -1675,7 +1675,10 @@ class OllamaClient(QObject):
                 if queries and (plan.steps or definitions or entities or value["check"] != "none"):
                     raise ValueError("Чтение каталога не выполняет действия.")
                 if self._planning.get("required_creation"):
-                    from rpg_vkr.narrative.catalog_protocol import validate_creation
+                    from rpg_vkr.narrative.catalog_protocol import (
+                        canonical_creation,
+                        validate_creation,
+                    )
 
                     if (
                         plan.steps
@@ -1687,6 +1690,7 @@ class OllamaClient(QObject):
                     validate_creation(
                         additions, definitions, entities, self._planning["state"]["current"]
                     )
+                    definitions, entities = canonical_creation(definitions, entities)
                 if (definitions or entities) and value["check"] != "none":
                     raise ValueError("Создание сцены не смешивается с общей проверкой.")
                 attempt = value.get("attempt")

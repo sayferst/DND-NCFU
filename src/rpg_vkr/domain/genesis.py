@@ -32,7 +32,8 @@ SCHEMAS = {
     ),
     5: (
         '{"economy":[{"territory":"land","inhabitants":"Кто живёт",'
-        '"livelihood":"Чем живут","resources":["Ресурс"]}]}'
+        '"livelihood":"Чем живут","resources":["Местный ресурс"],'
+        '"imports":["Что ввозят"],"exports":["Что вывозят"]}]}'
     ),
     6: (
         '{"conflicts":[{"id":"dispute","factions":["guild","council"],'
@@ -61,7 +62,11 @@ RULES = {
         "От двух до восьми фракций на известных территориях. "
         "Типы связей alliance, rivalry, trade, neutral. Ссылайся на созданные ID фракций."
     ),
-    5: "По одной записи для каждой территории. Укажи занятия, население и доступные ресурсы.",
+    5: (
+        "По одной записи для каждой территории. Укажи население, занятия и местные ресурсы. "
+        "В imports и exports отдельно укажи ввоз и вывоз, если они известны. "
+        "Учитывай географию, установленные ограничения мира и связи между территориями."
+    ),
     6: (
         "От одного до четырёх конфликтов. Для каждого укажи минимум две стороны "
         "и два-три возможных развития. Учти прошлое героя, оставь ему свободу действий."
@@ -147,7 +152,8 @@ def output_schema(step, prior):
             "inhabitants": text,
             "livelihood": text,
             "resources": array(text, 1, 6),
-        }
+        },
+        {"imports": array(text, 0, 6), "exports": array(text, 0, 6)},
     )
     conflict = record(
         {
@@ -319,12 +325,15 @@ def validate_stage(step, value, prior, session=None):
         fields(value, "economy")
         included = set()
         for row in items(value["economy"], len(territories), len(territories)):
-            fields(row, "territory inhabitants livelihood resources")
+            fields(row, "territory inhabitants livelihood resources", optional="imports exports")
             reference(row["territory"], territories)
             included.add(row["territory"])
             plain(row["inhabitants"], 200)
             plain(row["livelihood"], 250)
             texts(row["resources"], 1, 6, 80)
+            for key in ("imports", "exports"):
+                if key in row:
+                    texts(row[key], 0, 6, 80)
         if included != territories:
             raise ValueError("Нужна отдельная запись экономики для каждой территории.")
     elif step == 6:

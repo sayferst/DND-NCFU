@@ -123,17 +123,19 @@ def creation_messages(state, text, world_brief=""):
 
 
 def creation_schema(current):
+    from rpg_vkr.domain.character import ABILITY_NAMES
     from rpg_vkr.domain.genesis import array, record
 
     text, integer = {"type": "string"}, {"type": "integer"}
     actor = {"appearance": text, "hp_max": integer, "goals": array(text, 1, 3)}
+    abilities = {name: {"type": "integer", "minimum": 1, "maximum": 30} for name in ABILITY_NAMES}
     item = record(
         {"public_object_type": text, "public_appearance": text},
         {"public_purpose": text, "public_material": text, "portable": {"type": "boolean"}},
     )
     variants = (
-        ("actor", ["npcs"], record(actor | {"occupation": text}, {"class": text})),
-        ("actor", ["creatures"], record(actor | {"creature_type": {"enum": ["beast"]}})),
+        ("actor", ["npcs"], record(actor | {"occupation": text}, abilities | {"class": text})),
+        ("actor", ["creatures"], record(actor | {"creature_type": {"enum": ["beast"]}}, abilities)),
         ("item", ["miscellaneous", "quest", "armour", "weapons", "medicine"], item),
         ("material", ["materials"], item),
     )
@@ -197,13 +199,27 @@ def explicit_creation(text):
 
 
 def validate_creation(additions, definitions, entities, current):
-    if len(definitions) != 1 or len(entities) != 1 or not additions["reason"].strip():
+    reason = additions.get("reason")
+    if (
+        len(definitions) != 1
+        or len(entities) != 1
+        or not isinstance(reason, str)
+        or not reason.strip()
+    ):
         raise ValueError("Для появления нужны один тип, один экземпляр и причина.")
     definition, entity = definitions[0], entities[0]
     if entity.definition_id != definition.id or entity.parent_id != current or entity.owner_id:
         raise ValueError("Экземпляр нового типа должен появиться в текущем месте.")
     props = definition.properties
     if definition.kind == "actor":
+        from rpg_vkr.domain.character import ABILITY_NAMES
+
+        if any(
+            type(props[key]) is not int or not 1 <= props[key] <= 30
+            for key in ABILITY_NAMES
+            if key in props
+        ):
+            raise ValueError("Игровые характеристики существа должны быть от 1 до 30.")
         goals = props.get("goals")
         if (
             not isinstance(goals, list)
@@ -220,6 +236,25 @@ def validate_creation(additions, definitions, entities, current):
         required = ("public_object_type", "public_appearance")
     if any(not isinstance(props.get(key), str) or not props[key].strip() for key in required):
         raise ValueError("Заполните наблюдаемый вид и обязательные свойства новой сущности.")
+
+
+def canonical_creation(definitions, entities):
+    """Fill ordinary actor defaults before recording the proposal in a save."""
+    from dataclasses import replace
+
+    from rpg_vkr.domain.character import ABILITY_NAMES
+
+    definition, entity = definitions[0], entities[0]
+    if definition.kind != "actor":
+        return definitions, entities
+    beast = "creatures" in definition.categories
+    defaults = dict.fromkeys(ABILITY_NAMES, 10)
+    if beast:
+        defaults |= {"intelligence": 3, "creature_type": "beast", "weapon": "unarmed"}
+    return (
+        (replace(definition, properties=defaults | definition.properties),),
+        (replace(entity, state={"hp": definition.properties["hp_max"]} | (entity.state or {})),),
+    )
 
 
 def previously_described_accessory(session, query):

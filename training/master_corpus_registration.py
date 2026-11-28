@@ -4,7 +4,7 @@ import json
 
 from rpg_vkr.domain.catalog import CATEGORIES, Definition, Entity
 from rpg_vkr.domain.receipts import receipt
-from rpg_vkr.narrative.catalog_protocol import validate_creation
+from rpg_vkr.narrative.catalog_protocol import canonical_creation, validate_creation
 
 SCENES = (
     (
@@ -126,9 +126,19 @@ SCENES = (
 
 def validate_reply(text, current):
     data = json.loads(text)
+    if not isinstance(data, dict) or set(data) != {
+        "steps",
+        "places",
+        "check",
+        "queries",
+        "catalog",
+    }:
+        raise ValueError("Expected the catalog creation response envelope")
     if (data["steps"], data["places"], data["check"], data["queries"]) != ([], [], "none", []):
         raise ValueError("Separate new catalog data from acting in the world")
     additions = data["catalog"]
+    if not isinstance(additions, dict) or set(additions) != {"definitions", "entities", "reason"}:
+        raise ValueError("Expected definitions, entities and reason in catalog")
     definitions = tuple(Definition.from_dict(row) for row in additions["definitions"])
     entities = tuple(Entity.from_dict(row) for row in additions["entities"])
     validate_creation(additions, definitions, entities, current)
@@ -234,10 +244,11 @@ def examples(policy):
             }
             answer = json.dumps(result, ensure_ascii=False)
             validate_reply(answer, scene.current)
+            definitions, entities = canonical_creation((definition,), (entity,))
             session.register_catalog(
                 player,
-                (definition,),
-                (entity,),
+                definitions,
+                entities,
                 result["catalog"]["reason"],
                 "authored-master-corpus",
             )
