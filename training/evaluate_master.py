@@ -56,7 +56,7 @@ def evaluate_case(row, response):
     return result
 
 
-def compare_adapter(model, tokenizer, dataset, output):
+def compare_adapter(model, tokenizer, dataset, output, *, batch_size=1):
     """Evaluate base and adapter on the same NF4 model, after checkpoint selection."""
     manifest, parts = verify(dataset)
     return compare_pairs(
@@ -65,6 +65,7 @@ def compare_adapter(model, tokenizer, dataset, output):
         {split: parts[split] for split in ("test", "ood")},
         output / "master-paired-generations.jsonl",
         manifest["sha256"],
+        batch_size=batch_size,
     )
 
 

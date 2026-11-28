@@ -412,7 +412,14 @@ def train(config, *, smoke=False, resume=None):
         else:
             from training.gemma_compare import compare
 
-        manifest["held_out_generation"] = compare(model, tokenizer, Path(config["dataset"]), output)
+        options = (
+            {"batch_size": config.get("generation_eval_batch_size", 1)}
+            if config.get("dataset_policy") == "gemma-master-v1"
+            else {}
+        )
+        manifest["held_out_generation"] = compare(
+            model, tokenizer, Path(config["dataset"]), output, **options
+        )
         pending = output / "training-manifest.json.tmp"
         pending.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         pending.replace(report)
