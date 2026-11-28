@@ -115,6 +115,15 @@ def build(root):
         )
     for row in examples(POLICY):
         splits[row["split"]].append(row)
+    prompt_revision = sha256(STORY_CONTRACT.encode())
+    for rows in splits.values():
+        for row in rows:
+            row["prompt_revision"] = prompt_revision
+            row["rules_profile"] = (
+                "unified-catalog-revision-3"
+                if row["engine_receipt"]["source"] == "engine_replay"
+                else "authored-scene"
+            )
     validate(splits)
     hashes = {}
     for split, rows in splits.items():
@@ -129,6 +138,7 @@ def build(root):
         "sha256": sha256(pack(hashes).encode()),
         "provenance": "original authored Russian references; fictional scenarios",
         "owner_approved_examples": 0,
+        "prompt_revision": prompt_revision,
         "engine_replay_examples": sum(
             row["engine_receipt"]["source"] == "engine_replay"
             for rows in splits.values()

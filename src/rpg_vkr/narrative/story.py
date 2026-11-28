@@ -314,6 +314,29 @@ def story_proposal(data, frame, player_text, *, context=None, previous=()):
     return Proposal("", target, text, facts)
 
 
+def checked_result_fallback(context):
+    steps = {
+        step["operation"]: step["status"]
+        for step in (context.get("receipt") or {}).get("steps", ())
+    }
+    if steps.get("take") == "failed":
+        result = "Предмет остаётся у прежнего держателя."
+        if steps.get("look") == "not_executed":
+            result += " Осмотреть его не удалось."
+        return result
+    attacks = [entry for entry in context.get("resolution", ()) if entry.get("hit") is not None]
+    if not attacks:
+        return ""
+    attack = attacks[-1]
+    if not attack["hit"]:
+        return "Удар проходит мимо."
+    if attack.get("death"):
+        return "Удар достигает цели. Противник погибает."
+    if attack.get("defeated"):
+        return "Противник падает без сознания."
+    return "Удар достигает цели. Противник остаётся на ногах."
+
+
 def repair_payload(payload, reason):
     result = deepcopy(payload)
     result["messages"][0]["content"] += (

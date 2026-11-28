@@ -127,15 +127,48 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
     brief, campaign = brief or {}, campaign or {}
     prose, normal = prose_only(text), player_text.casefold().replace("ё", "е")
     issues = []
-    if re.search(r"\b(?:кратко|коротко|в двух предложениях)\b", normal):
+    from rpg_vkr.narrative.story_prompt import writing_profile
+
+    if writing_profile("", player_text)["name"] == "concise-ru-1":
         paragraphs = re.split(r"[.!?]+(?=\s|$)", text)
         sentences = sum(bool(words(part)) for part in paragraphs)
         limit = 2 if "в двух предложениях" in normal else 4
-        if sentences > limit or len(words(text)) > 65:
+        if sentences > limit or len(words(text)) > 50:
             issues.append("Игрок просит короткий ответ. Убери повтор и лишние подробности.")
     resolution = campaign.get("resolution") or []
+    if not resolution and re.search(
+        r"\b(?:погибает|погиб|замертво|мертвым|смертельный удар|удар приходится|"
+        r"удар достигает цели)\b",
+        prose,
+        re.I,
+    ):
+        from rpg_vkr.narrative.actions import explicit_attack
+
+        if explicit_attack(player_text):
+            issues.append("Исход заявленной атаки должен сначала рассчитать движок.")
+    if resolution and not any(result.get("death") for result in resolution):
+        if re.search(
+            r"\b(?:безжизненн\w*|бездыхан\w*|труп\w*|покойни\w*|замертво|"
+            r"погиб(?:ла|ли|ает)?|умер(?:ла|ли|ает)?|"
+            r"м[её]ртв(?:ым|ый|а)?|переста[её]т\s+дышать|"
+            r"голова\s+(?:\w+\s+){0,2}(?:отлет\w*|отдел\w*)|"
+            r"хруст\w*\s+позвонк\w*|парализован\w*\s+смертью)\b",
+            prose,
+            re.I,
+        ):
+            issues.append("Атака не подтвердила гибель. Сохрани состояние цели из квитанции.")
     receipt = campaign.get("receipt") or {}
     steps = {step["operation"]: step["status"] for step in receipt.get("steps", ())}
+    if steps.get("take") in {"failed", "not_executed"} and re.search(
+        r"\bвы\s+(?:взяли|забрали|бер[её]те|забираете|подбираете)\b", prose, re.I
+    ):
+        issues.append("Предмет остался у прежнего держателя. Не описывай удачное взятие.")
+    if steps.get("look") == "not_executed" and re.search(
+        r"\b(?:осматриваете|рассматриваете|(?:успеваете|успели)\s+(?:внимательно\s+)?осмотреть)\b",
+        prose,
+        re.I,
+    ):
+        issues.append("Осмотр не состоялся. Опиши только осуществлённую попытку.")
     if "unlock" in steps and re.search(
         r"\b(?:внутри\s+(?:сундук\w*\s+)?(?:пуст\w*|леж\w*|нет|вид\w*)|"
         r"на дне\s+(?:вид\w*|леж\w*|сундук\w*)|"
@@ -276,6 +309,20 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
         }
         for actor in ACTORS.values()
     ]
+    if (
+        steps.get("take") == "failed"
+        and not any(actor["here"] and actor.get("status") == "погиб" for actor in roster)
+        and re.search(r"\b(?:труп\w*|покойни\w*)\b", prose, re.I)
+    ):
+        issues.append("Провал попытки взять предмет не создаёт погибшего персонажа.")
+    for actor in roster:
+        if not actor["here"] or not actor["alive"]:
+            continue
+        from rpg_vkr.narrative.turn_brief import name_forms
+
+        name = "|".join(re.escape(form) for form in name_forms(actor["name"]))
+        if re.search(rf"\b(?:труп|тела|тело|телом|теле)\s+(?:{name})\b", prose, re.I):
+            issues.append("Подтверждённое состояние указывает, что персонаж жив.")
     for actor in roster:
         if actor["here"] and actor["alive"]:
             continue

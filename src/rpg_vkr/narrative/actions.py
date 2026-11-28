@@ -21,7 +21,8 @@ NOTES = {
 }
 ATTACK = (
     r"\b(?:атаковать|атакую|напасть|нападу|нападаю|ударить|ударю|ударяю|вонзить|вонжу|"
-    r"вонзаю|втыкаю|воткнуть|добить|добью|добиваю|убить|убью|убиваю|зарезать|зарежу)\b"
+    r"вонзаю|втыкаю|воткнуть|добить|добью|добиваю|убить|убью|убиваю|зарезать|зарежу|"
+    r"отрубаю|отрублю|отрубить|рублю|срубаю)\b"
 )
 TARGETS = {
     "guard": r"стражник\w*|страж[ауем]",
@@ -38,6 +39,30 @@ class ActionPlan:
     target: str = ""
     notes: tuple[str, ...] = ()
     clarification: str = ""
+
+
+def explicit_attack(text):
+    from rpg_vkr.domain.interactions import nonexecuting
+
+    value = unquoted(text)
+    marker = re.search(r"\bдействие\s*:\s*", value)
+    action = value[marker.end() :] if marker else value
+    if nonexecuting(action, ATTACK[2:-2]) or re.search(r"\bесли\b", action):
+        return ""
+    attack = re.search(ATTACK, action)
+    if not attack:
+        return ""
+    lead = action[: attack.start()].strip()
+    if (
+        not marker
+        and lead
+        and not re.fullmatch(
+            r"(?:я(?:\s+|$))?(?:пытаюсь|хочу|решаю|поднимаю.+?и|достаю.+?и|замахиваюсь.+?и)?",
+            lead,
+        )
+    ):
+        return ""
+    return action.strip()
 
 
 def action_plan(session, text, *, allow_interactions=False):

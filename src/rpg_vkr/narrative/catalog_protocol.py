@@ -7,7 +7,7 @@ from rpg_vkr.domain.contracts import public as public_contracts
 from rpg_vkr.domain.unified import level
 
 # Development/state management commands are never part of the model protocol.
-COMMANDS = set(PARAMETERS) - {"advance", "check", "raise", "talent", "trade_world"}
+COMMANDS = set(PARAMETERS) - {"advance", "check", "raise", "talent", "trade_world", "grab"}
 OWNER_PARAMETERS = {
     "death_save": (set(), set()),
     "stabilize": ({"target"}, {"target"}),
@@ -31,11 +31,11 @@ def resolve_action_reference(state, command, text):
         candidates = [
             item for item in state["objects"] if item["available_here"] and item["container"]
         ]
-    elif command == "steal":
+    elif command in {"steal", "take"}:
         candidates = [
             item
             for item in state["objects"]
-            if item["available_here"] and item["owner"] not in {"", "hero"}
+            if item["available_here"] and (command == "take" or item["owner"] not in {"", "hero"})
         ]
     elif command == "follow":
         candidates = [
@@ -62,12 +62,70 @@ def resolve_action_reference(state, command, text):
 
     tokens = {stem(word) for word in words(text)}
     matches = [
-        row["id"] for row in candidates if (name := words(row["name"])) and stem(name[-1]) in tokens
+        row["id"]
+        for row in candidates
+        if (name := words(row["name"]))
+        and (
+            any(stem(word) in tokens for word in name if len(word) > 3)
+            if command == "take"
+            else stem(name[-1]) in tokens
+        )
     ]
     if len(matches) != 1:
         return None
     key = "destination" if command in {"travel", "sneak"} else "target"
     return {"command": command, "args": {key: matches[0]}}
+
+
+def previously_described_accessory(session, query):
+    """Propose a physical instance from a prior, unambiguous worn-item description."""
+    import hashlib
+    import re
+
+    from rpg_vkr.domain.catalog import Definition, Entity
+    from rpg_vkr.narrative.story_quality import prose_only
+    from rpg_vkr.narrative.turn_brief import mentioned_actors, name_forms
+
+    nouns = ("амулет", "медальон", "кольцо", "браслет")
+    normal = query.casefold().replace("ё", "е")
+    requested = [noun for noun in nouns if set(re.findall(r"[а-я]+", normal)) & name_forms(noun)]
+    if len(requested) != 1:
+        return None
+    noun = requested[0]
+    forms = name_forms(noun)
+    scene = session.interaction_state()
+    if any(set(re.findall(r"[а-я]+", item.name.casefold())) & forms for item in scene.things):
+        return None
+    nearby = [
+        {"id": actor.id, "name": actor.name}
+        for actor in scene.actor_refs
+        if actor.present_at(scene.current)
+    ]
+    owners = set()
+    for note in session.narrations[-12:]:
+        for sentence in re.split(r"[.!?\n]+", prose_only(note.text).casefold().replace("ё", "е")):
+            if not set(re.findall(r"[а-я]+", sentence)) & forms or not re.search(
+                r"\b(?:на груди|на шее|на пальце|на запястье|носит|поправил\w*|сжима\w*)\b",
+                sentence,
+            ):
+                continue
+            named = mentioned_actors(sentence, nearby)
+            if len(named) == 1:
+                owners.add(named[0])
+    if len(owners) != 1:
+        return None
+    owner = owners.pop()
+    suffix = hashlib.sha256((owner + ":" + noun).encode()).hexdigest()[:16]
+    definition = Definition(
+        "story_type_" + suffix,
+        noun.capitalize(),
+        "item",
+        ("miscellaneous",),
+        {"portable": True},
+        origin="generated",
+    )
+    entity = Entity("story_item_" + suffix, definition.id, owner, owner)
+    return definition, entity
 
 
 def validate_proposal(value, plan, state):
@@ -388,6 +446,7 @@ def describe_proposal(session, proposal):
         "unlock": "Попытаться открыть замок",
         "sneak": "Попытаться пройти незаметно",
         "follow": "Попытаться проследить",
+        "grab": "Попытаться забрать предмет в схватке",
         "flee": "Отступить",
         "first_aid": "Оказать первую помощь",
         "stabilize": "Стабилизировать при0HP",

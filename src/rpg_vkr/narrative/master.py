@@ -96,6 +96,7 @@ def campaign_context(session, target="", *, query=""):
         if actor.id in ACTORS and session.schema_version < 28:
             state = session.combat.actor(actor.id)
             alive = state.hp > 0
+            status = "жив" if alive else "выбыл"
         else:
             entity = (
                 next((e for e in session.catalog.entities if e.id == actor.id), None)
@@ -107,6 +108,14 @@ def campaign_context(session, target="", *, query=""):
                 and (entity.state or {}).get("hp", 1) > 0
                 and (entity.state or {}).get("life") != "dead"
             )
+            state = entity.state if entity and entity.state else {}
+            status = (
+                "погиб"
+                if state.get("life") == "dead"
+                else "без сознания"
+                if state.get("hp", 1) <= 0
+                else "жив"
+            )
         validation_roster.append(
             {
                 "id": actor.id,
@@ -115,6 +124,7 @@ def campaign_context(session, target="", *, query=""):
                 if session.schema_version >= 25
                 else actor.present_at(scene.current),
                 "alive": alive,
+                "status": status,
             }
         )
         if (

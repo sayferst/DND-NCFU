@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from rpg_vkr.domain.adventure import build_world
@@ -5,14 +7,18 @@ from rpg_vkr.domain.character import ABILITY_NAMES, Character
 from rpg_vkr.domain.interactions import Step, WorldPlan, covert_intention
 from rpg_vkr.domain.receipts import receipt
 from rpg_vkr.domain.unified import CLASSES
-from rpg_vkr.narrative.catalog_protocol import resolve_action_reference
+from rpg_vkr.narrative.actions import explicit_attack
+from rpg_vkr.narrative.catalog_protocol import (
+    previously_described_accessory,
+    resolve_action_reference,
+)
 from rpg_vkr.narrative.context import build_frame
 from rpg_vkr.narrative.master import campaign_context
 from rpg_vkr.narrative.presentation import present_turn
-from rpg_vkr.narrative.story import validate_story_text
+from rpg_vkr.narrative.story import checked_result_fallback, validate_story_text
 from rpg_vkr.narrative.story_quality import check_story_quality
 from rpg_vkr.storage.slots import SaveSlots
-from rpg_vkr.ui.narrator_panel import local_known_reply
+from rpg_vkr.ui.narrator_panel import local_known_reply, resolve_explicit_turn
 from rpg_vkr.unified_session import UnifiedSession
 
 
@@ -220,3 +226,91 @@ def test_route_answer_uses_registered_neighbors():
     assert local_known_reply(session, "Куда я могу пройти отсюда?").endswith("«Двор».")
     session.perform_gameplay("travel", {"destination": "yard"}, "leave")
     assert local_known_reply(session, "Куда можно пройти отсюда?").endswith("«Улица».")
+
+
+def test_declared_attack_and_threat_are_distinct(monkeypatch):
+    session = courtyard(12, owner_rules=1)
+    sent = []
+    monkeypatch.setattr(
+        "rpg_vkr.ui.narrator_panel.accept_world_plan", lambda _, result: sent.append(result)
+    )
+    window = SimpleNamespace(_session=session)
+    assert not explicit_attack("Если продолжишь, я отрублю тебе голову. Ты уяснил?")
+    assert not explicit_attack("Я не атакую его.")
+    action = "Хорошо, тогда умри! действие: поднимаю меч и отрубаю ему голову"
+    assert resolve_explicit_turn(window, action)
+    assert sent[-1][6]["target_id"] == "scribe" and sent[-1][6]["lethal"] is True
+    session.submit_actor_attempt(action, "scribe", "attack", True, "Атака", "test")
+    assert session.turns[-1].gameplay["command"] == "attack"
+    assert session.turns[-1].gameplay["result"]["rolls"]
+    assert "d20(" not in present_turn(session.turns[-1]).story
+
+
+@pytest.mark.parametrize(
+    "text, ops",
+    [
+        ("Забираю амулет", ["take"]),
+        ("Заберу и осмотрю подробно этот амулет", ["take", "look"]),
+        ("Беру амулет и осмотрю его", ["take", "look"]),
+    ],
+)
+def test_previously_described_amulet_can_be_bound_to_owned_item(monkeypatch, text, ops):
+    class Evidence:
+        narrations = (SimpleNamespace(text="Писарь поправил амулет на груди."),)
+
+        def __getattr__(self, name):
+            return getattr(self.session, name)
+
+    session = Evidence()
+    session.session = courtyard(12, owner_rules=1)
+    definition, entity = previously_described_accessory(session, "этот амулет")
+    assert entity.owner_id == "scribe" and entity.parent_id == "scribe"
+    assert not definition.effects
+    sent = []
+    monkeypatch.setattr(
+        "rpg_vkr.ui.narrator_panel.accept_world_plan", lambda _, result: sent.append(result)
+    )
+    assert resolve_explicit_turn(SimpleNamespace(_session=session), text)
+    plan, top_level_check, definitions, entities = sent[0][:4]
+    assert top_level_check == "none" and [step.op for step in plan.steps] == ops
+    session.register_catalog("Описанный амулет", definitions, entities, "Сверка сцены", "test")
+    assert not previously_described_accessory(session, "амулет")
+    turn = session.submit_interaction(text, plan, confirmed_plan=True)
+    assert turn.roll and turn.check.succeeded
+    assert (
+        session.interaction_state().root_holder(
+            next(t for t in session.interaction_state().things if t.id == entity.id)
+        )
+        == "hero"
+    )
+
+
+@pytest.mark.parametrize(("seed", "holder"), [(0, "scribe"), (1, "hero")])
+def test_grab_in_combat_checks_possession_and_replays(tmp_path, seed, holder):
+    session = courtyard(seed, owner_rules=1)
+    session.perform_gameplay("encounter", {"enemies": ["scribe"], "allies": []}, "start")
+    turn = session.perform_gameplay("grab", {"target": "tube", "examine": True}, "grab")
+    assert turn.gameplay["result"]["rolls"]
+    assert next(t.holder for t in session.interaction_state().things if t.id == "tube") == holder
+    statuses = [step["status"] for step in receipt(session)["steps"]]
+    assert statuses == (["completed"] * 2 if holder == "hero" else ["failed", "not_executed"])
+    slots = SaveSlots(tmp_path)
+    slots.save(1, session)
+    assert slots.load(1).to_dict() == session.to_dict()
+
+
+def test_fallback_preserves_failed_take_and_incomplete_inspection():
+    context = {
+        "receipt": {
+            "steps": [
+                {"operation": "take", "status": "failed"},
+                {"operation": "look", "status": "not_executed"},
+            ]
+        }
+    }
+    assert checked_result_fallback(context) == (
+        "Предмет остаётся у прежнего держателя. Осмотреть его не удалось."
+    )
+    assert "остаётся на ногах" in checked_result_fallback(
+        {"resolution": [{"hit": True, "death": False, "defeated": False}]}
+    )

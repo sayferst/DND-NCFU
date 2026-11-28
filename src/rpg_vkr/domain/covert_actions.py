@@ -2,12 +2,15 @@
 
 from dataclasses import replace
 
-from rpg_vkr.domain.interactions import identifier
+from rpg_vkr.domain.interactions import Step, WorldPlan, apply_plan, identifier
 
 
 def perform(engine, command, args):
     if engine.state.get("catalog_revision") != 3:
         raise ValueError("Эта попытка требует актуальных правил кампании.")
+    if command == "grab":
+        grab(engine, args)
+        return
     if engine.state["battle"]:
         raise ValueError("Для этой попытки нужно выйти из открытой схватки.")
     target = args.get("target") or args.get("destination")
@@ -74,3 +77,28 @@ def perform(engine, command, args):
             engine.travel(destination, route_id=args.get("route_id", ""))
             engine.text.append(f"Герой незаметно добирается сюда: {engine.scene.place().name}.")
     engine.events.append({"kind": command, "target": target, "succeeded": succeeded})
+
+
+def grab(engine, args):
+    from rpg_vkr.domain.catalog import validate_plan_properties
+
+    if not engine.state["battle"] or type(args.get("examine", False)) is not bool:
+        raise ValueError("Эта попытка предназначена для боевого хода.")
+    target = args["target"]
+    take = Step("take", target)
+    steps = (take, Step("look", target)) if args.get("examine") else (take,)
+    plan = WorldPlan(steps)
+    validate_plan_properties(engine.catalog, engine.scene, plan, turn_index=engine.turn)
+    _, guarded, _, _ = apply_plan(engine.scene, plan, turn_index=engine.turn)
+    succeeded = not guarded or engine.check("stealth", 15)
+    after, _, _, messages = apply_plan(
+        engine.scene, plan, turn_index=engine.turn, check_succeeded=succeeded
+    )
+    engine.scene = after
+    engine.things = {thing.id: thing for thing in after.things}
+    if succeeded and target in engine.actors:
+        engine.actors[target] = replace(engine.actors[target], parent_id="hero")
+    engine.text.extend(messages)
+    engine.events.append(
+        {"kind": "grab", "target": target, "succeeded": succeeded, "examine": len(steps) == 2}
+    )

@@ -466,6 +466,7 @@ def cancel_narration(window):
 
 def failed(window, message):
     from rpg_vkr.domain.interactions import covert_intention, requests_physical_change
+    from rpg_vkr.narrative.actions import explicit_attack
 
     if getattr(window, "_generating_session", None) is window._session:
         from rpg_vkr.ui.adventure_panel import generation_failed
@@ -496,7 +497,11 @@ def failed(window, message):
         and failure.get("code") not in {"network", "access_or_budget", "request_budget"}
         and not (
             window.ollama.lmstudio_endpoint
-            and (covert_intention(window._chat_text) or requests_physical_change(window._chat_text))
+            and (
+                covert_intention(window._chat_text)
+                or requests_physical_change(window._chat_text)
+                or explicit_attack(window._chat_text)
+            )
         )
         and not getattr(window, "_recovering_plan", False)
     ):
@@ -677,6 +682,8 @@ def request_chat(window, text):
             if reply := local_known_reply(window._session, text):
                 accept_inline_reply(window, text, reply)
                 return True
+            if resolve_explicit_turn(window, text):
+                return True
         window.ollama.plan_world(
             build_frame(window._session),
             window.local_model.currentText(),
@@ -733,6 +740,98 @@ def request_chat(window, text):
     return True
 
 
+def resolve_explicit_turn(window, text):
+    import re
+
+    from rpg_vkr.domain.interactions import Step, WorldPlan, nonexecuting
+    from rpg_vkr.narrative.actions import explicit_attack
+    from rpg_vkr.narrative.catalog_protocol import (
+        previously_described_accessory,
+        resolve_action_reference,
+    )
+    from rpg_vkr.narrative.turn_brief import mentioned_actors
+
+    session = window._session
+    if not getattr(session, "is_unified", False):
+        return False
+    scene = session.interaction_state()
+    if session.in_combat and re.fullmatch(r"\s*(?:я\s+)?отступаю[.!]?\s*", text, re.I):
+        paths = scene.neighbors()
+        if len(paths) != 1:
+            failed(window, "Укажите, по какому известному пути вы хотите отступить.")
+            return True
+        escape = {"gameplay": {"command": "flee", "args": {"destination": paths[0]}}}
+        accept_world_plan(window, (WorldPlan(()), "none", (), (), "", [], None, [], None, escape))
+        return True
+    if action := explicit_attack(text):
+        actors = [
+            {"id": actor.id, "name": actor.name}
+            for actor in scene.actor_refs
+            if actor.present_at(scene.current)
+        ]
+        matches = mentioned_actors(action, actors)
+        if not matches and re.search(r"\b(?:ему|его|ее|ей)\b", action):
+            previous = last_interlocutor(session)
+            present = [actor["id"] for actor in actors]
+            matches = [previous] if previous in present else present
+        if len(matches) != 1:
+            failed(window, "Кого именно вы пытаетесь атаковать?")
+            return True
+        attempt = {
+            "operation": "attack",
+            "target_id": matches[0],
+            "lethal": bool(re.search(r"уби|убь|доб|отруб|зареж", action)),
+            "reason": "Атака, заявленная игроком.",
+        }
+        accept_world_plan(window, (WorldPlan(()), "none", (), (), "", [], attempt, [], None, {}))
+        return True
+    description = r"и\s+(?:(?:подробно|внимательно)\s+)?осмотрю"
+    take = re.fullmatch(
+        r"\s*(?:я\s+)?(?:заберу|забираю|беру|подберу|поднимаю)"
+        rf"\s+(?:({description}(?:\s+подробно|\s+внимательно)?)\s+)?(.+?)\.?\s*",
+        text,
+        re.I,
+    )
+    if not take or nonexecuting(text):
+        return False
+    query = take[2]
+    examine = bool(take[1])
+    suffix = re.search(rf"\s+{description}(?:\s+(?:его|её|ее|подробно|внимательно))*$", query, re.I)
+    if suffix:
+        examine = True
+        query = query[: suffix.start()]
+    if re.search(r"\b(?:и|или|затем|потом|если)\b", query, re.I):
+        return False
+    proposal = resolve_action_reference(scene.context(), "take", query)
+    definitions, entities, reason = (), (), ""
+    if not proposal:
+        recovered = previously_described_accessory(session, query)
+        if not recovered:
+            failed(window, "Какой именно предмет вы хотите взять и где он находится?")
+            return True
+        definition, entity = recovered
+        definitions, entities = (definition,), (entity,)
+        reason = (
+            "Добавить ранее описанную вещь в состояние игры. "
+            "Вещь остаётся у владельца до расчёта попытки."
+        )
+        key = entity.id
+    else:
+        key = proposal["args"]["target"]
+        if session.in_combat and session.gameplay.get("catalog_revision") == 3:
+            action = {"command": "grab", "args": {"target": key, "examine": examine}}
+            accept_world_plan(
+                window,
+                (WorldPlan(()), "none", (), (), "", [], None, [], None, {"gameplay": action}),
+            )
+            return True
+    steps = (Step("take", key), Step("look", key)) if examine else (Step("take", key),)
+    accept_world_plan(
+        window, (WorldPlan(steps), "none", definitions, entities, reason, [], None, [], None, {})
+    )
+    return True
+
+
 def end_hero_story(window, text):
     import re
 
@@ -772,9 +871,53 @@ def end_hero_story(window, text):
 def local_known_reply(session, text):
     import re
 
+    from rpg_vkr.narrative.story_prompt import writing_profile
     from rpg_vkr.narrative.turn_brief import mentioned_actors
 
     scene = session.interaction_state()
+    if (
+        session.generated_world
+        and re.match(r"\s*что\s+(?:я\s+вижу|видно)\b[^?]*\?", text, re.I)
+        and writing_profile("", text)["name"] == "concise-ru-1"
+        and not re.search(r"\b(?:беру|забираю|потом|затем|иду)\b", text, re.I)
+    ):
+        place = scene.place()
+        sentences = re.split(r"(?<=[.!?])\s+", place.description)
+        summary = " ".join(part for part in sentences[:2] if part)
+        if 0 < len(summary.split()) <= 45:
+            return summary
+        return "Вы здесь: " + place.name + "."
+    if session.catalog and re.match(r"\s*какое\s+состояние\s+", text, re.I):
+        here = [
+            {"id": actor.id, "name": actor.name}
+            for actor in scene.actor_refs
+            if actor.present_at(scene.current)
+        ]
+        names = mentioned_actors(text, here)
+        if len(names) == 1:
+            actor = next(
+                (entity for entity in session.catalog.entities if entity.id == names[0]), None
+            )
+            if actor:
+                state = actor.state or {}
+                if state.get("life") == "dead":
+                    return "Персонаж не подаёт признаков жизни."
+                if state.get("hp", 1) <= 0:
+                    return "Персонаж без сознания, но жив."
+                return "Персонаж жив и в сознании."
+    if re.match(r"\s*что\s+изменилось\s+с\s+моего\s+появления\s*\?", text, re.I):
+        from rpg_vkr.narrative.presentation import present_turn
+
+        changes = [
+            present_turn(turn).story
+            for turn in session.turns
+            if turn.interaction
+            or turn.combat
+            or (turn.gameplay and turn.gameplay["command"] not in {"advance", "encounter"})
+        ]
+        if changes:
+            return "Последние подтверждённые события. " + " ".join(changes[-2:])
+        return "Движок пока не зафиксировал изменений в этой сцене."
     if re.fullmatch(
         r"\s*куда\s+(?:я\s+)?(?:(?:могу|можно)\s+)?(?:пройти|пойти|уйти)\s+отсюда\s*\?",
         text,

@@ -86,6 +86,25 @@ def receipt(session):
         ]
     if turn.gameplay and turn.gameplay["command"] == "end_hero_story":
         steps = [{"operation": "end_hero_story", "target": "hero", "status": "completed"}]
+    if turn.gameplay and turn.gameplay["command"] == "grab":
+        args = turn.gameplay["args"]
+        attempt = next(
+            (e for e in turn.gameplay["result"]["battle_events"] if e["kind"] == "grab"), None
+        )
+        status = (
+            "completed"
+            if attempt and attempt["succeeded"]
+            else ("failed" if attempt else "not_executed")
+        )
+        steps = [{"operation": "take", "target": args["target"], "status": status}]
+        if args.get("examine"):
+            steps.append(
+                {
+                    "operation": "look",
+                    "target": args["target"],
+                    "status": "completed" if status == "completed" else "not_executed",
+                }
+            )
     value = {
         "id": id,
         "turn": index,

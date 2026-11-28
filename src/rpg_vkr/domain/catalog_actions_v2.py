@@ -48,6 +48,7 @@ PARAMETERS = {
     "unlock": ({"target"}, {"target"}),
     "sneak": ({"destination", "route_id"}, {"destination"}),
     "follow": ({"target"}, {"target"}),
+    "grab": ({"target", "examine"}, {"target"}),
 }
 
 
@@ -94,7 +95,7 @@ def perform(e, command, args):
         raise ValueError("Неверные параметры действия.")
     from rpg_vkr.world_library import source_runtime
 
-    if command in {"unlock", "sneak", "follow"}:
+    if command in {"unlock", "sneak", "follow", "grab"}:
         from rpg_vkr.domain.covert_actions import perform as covert_action
 
         covert_action(e, command, args)

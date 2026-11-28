@@ -18,8 +18,10 @@ def bind_attempt(text, operation, lethal, *, confirmed=False):
     from rpg_vkr.narrative.speech import unquoted
 
     value = unquoted(text).casefold()
+    if operation == "attack":
+        value = re.split(r"\bдействие\s*:\s*", value, maxsplit=1)[-1]
     roots = {
-        "attack": r"атак\w*|удар\w*|бью|бить|уби\w*|убь\w*|доб\w*|вонз\w*|реж\w*",
+        "attack": r"атак\w*|удар\w*|бью|бить|уби\w*|убь\w*|доб\w*|вонз\w*|реж\w*|отруб\w*",
         "heal": r"леч\w*|перевяз\w*|бинт\w*",
         "help": r"помо\w*|подсоб\w*|поддерж\w*",
         "hinder": r"меш\w*|помех\w*|сорв\w*",
@@ -39,7 +41,7 @@ def bind_attempt(text, operation, lethal, *, confirmed=False):
         raise ValueError("Слова о действии не являются физической попыткой.")
     if not confirmed and not re.search(r"\b(?:" + roots[operation] + r")", value):
         raise ValueError("Нужно подтвердить, как понято намерение.")
-    if lethal and not re.search(r"уби|убь|доб|смерт|горл|сердц", value):
+    if lethal and not re.search(r"уби|убь|доб|смерт|горл|сердц|отруб|зареж", value):
         raise ValueError("Смертельное намерение не указано игроком.")
 
 

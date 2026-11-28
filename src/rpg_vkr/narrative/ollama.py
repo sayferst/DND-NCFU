@@ -536,6 +536,8 @@ class OllamaClient(QObject):
             'move — перейти в соседнее место, target=ID места. look: ID предмета либо ""; '
             'inventory: target="". available_here=false означает, что предмет далеко: '
             "сначала нужен связный переход. "
+            "Для 'беру и осматриваю' предложи take и затем look с одним ID. "
+            "Поставь check=none: движок сам проверит попытку завладеть чужой вещью. "
             "Не возвращай пустой план вместо явного взятия или ухода. "
             "Используй ТОЛЬКО ID и количества из state. Контейнер переносится вместе с содержимым. "
             "quantity=0 означает всё доступное количество этого предмета. "
@@ -1876,6 +1878,21 @@ class OllamaClient(QObject):
                 return
             if self._retry_story(kind, error):
                 return
+            if kind == "story_result" and self.lmstudio_endpoint:
+                from rpg_vkr.narrative.story import checked_result_fallback
+
+                if prose := checked_result_fallback(self._story["context"]):
+                    self.narration_ready.emit(
+                        Narration(
+                            self._frame.turn_index,
+                            model,
+                            prose,
+                            self._frame.fingerprint,
+                            segments=split_story(prose),
+                            instruction_hash=self.instruction_hash,
+                        )
+                    )
+                    return
             if kind in {"director", "story_result"}:
                 self.failed.emit(
                     f"{stage}: {self.last_failure['code']}: {error}. "
