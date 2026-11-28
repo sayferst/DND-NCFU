@@ -889,6 +889,49 @@ def local_known_reply(session, text):
     scene = session.interaction_state()
     if (
         session.generated_world
+        and session.catalog
+        and re.match(r"\s*можно\s+ли\s+(?:прямо\s+)?сейчас\s+купить\b", text, re.I)
+        and "?" in text
+    ):
+        types = {definition.id: definition for definition in session.catalog.definitions}
+        if not any(
+            types[entity.definition_id].properties.get("class")
+            in {"merchant", "trader", "shopkeeper"}
+            and session.actor_is_here(entity.id)
+            and (entity.state or {}).get("hp", 1) > 0
+            for entity in session.catalog.entities
+        ):
+            return "Поблизости нет торговца. О цене и наличии товара пока ничего не известно."
+    if (
+        session.catalog
+        and re.match(
+            r"\s*кто\s+(?:(?:из\s+)?(?:здешних\s+)?жителей\s+)?(?:здесь|рядом)\b", text, re.I
+        )
+        and "?" in text
+    ):
+        types = {definition.id: definition for definition in session.catalog.definitions}
+        residents = []
+        for entity in session.catalog.entities:
+            definition = types[entity.definition_id]
+            if (
+                "npcs" in definition.categories
+                and session.actor_is_here(entity.id)
+                and (entity.state or {}).get("hp", 1) > 0
+            ):
+                occupation = definition.properties.get("occupation")
+                residents.append(
+                    definition.name + (f" ({occupation})" if isinstance(occupation, str) else "")
+                )
+        if not residents:
+            return "Поблизости жителей не видно."
+        reply = "Поблизости вы видите " + ", ".join(f"«{name}»" for name in residents) + "."
+        if re.search(r"чего\s+(?:они\s+)?хотят|(?:их\s+)?планы", text, re.I):
+            reply += (
+                " О том, чем они заняты сейчас и какие у них планы, можно спросить у них самих."
+            )
+        return reply
+    if (
+        session.generated_world
         and re.match(r"\s*что\s+(?:я\s+вижу|видно)\b[^?]*\?", text, re.I)
         and writing_profile("", text)["name"] == "concise-ru-1"
         and not re.search(r"\b(?:беру|забираю|потом|затем|иду)\b", text, re.I)

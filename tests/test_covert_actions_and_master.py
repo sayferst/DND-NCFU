@@ -441,3 +441,14 @@ def test_explicit_catalog_creation_requires_a_visible_complete_instance():
     assert entities[0].state["hp"] == 4
     with pytest.raises(ValueError, match="в текущем месте"):
         validate_creation(additions, (otter,), (entity,), "yard")
+
+
+def test_city_roster_and_unavailable_quote_use_registered_entities():
+    session = courtyard(0, owner_rules=1)
+    before = session.to_dict()
+    reply = local_known_reply(session, "Кто из здешних жителей рядом, чем они заняты и чего хотят?")
+    assert "«Писарь»" in reply and "планы" in reply
+    assert "нет торговца" in local_known_reply(
+        session, "Можно ли прямо сейчас купить местный товар и сколько он стоит? Только спрашиваю."
+    )
+    assert session.to_dict() == before
