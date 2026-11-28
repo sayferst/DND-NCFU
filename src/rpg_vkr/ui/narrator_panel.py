@@ -890,13 +890,21 @@ def local_known_reply(session, text):
     if (
         session.generated_world
         and session.catalog
-        and re.match(r"\s*можно\s+ли\s+(?:прямо\s+)?сейчас\s+купить\b", text, re.I)
+        and re.search(
+            r"\bможно\s+(?:ли\s+)?(?:(?:прямо\s+)?сейчас\s+)?купить\b|\b(?:в наличии|в продаже)\b",
+            text,
+            re.I,
+        )
         and "?" in text
+        and not re.search(r"\b(?:покупаю|куплю|плачу|заплачу|беру|отдаю)\b", text, re.I)
     ):
         types = {definition.id: definition for definition in session.catalog.definitions}
         if not any(
-            types[entity.definition_id].properties.get("class")
-            in {"merchant", "trader", "shopkeeper"}
+            (
+                types[entity.definition_id].properties.get("class")
+                in {"merchant", "trader", "shopkeeper"}
+                or types[entity.definition_id].properties.get("can_trade")
+            )
             and session.actor_is_here(entity.id)
             and (entity.state or {}).get("hp", 1) > 0
             for entity in session.catalog.entities

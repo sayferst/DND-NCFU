@@ -150,8 +150,8 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
         if reason and not re.search(reason, prose, re.I):
             issues.append("Сохрани указанную движком причину исхода прицельной атаки.")
     if any(entry.get("aim_outcome") for entry in resolution) and re.search(
-        r"\b(?:амулет|медальон|кольцо|браслет)\b[^.!?\n]{0,65}"
-        r"\b(?:падает|падает\w*|летит|отлетает|ударяется|соскальзывает|покатил\w*)\b",
+        r"\b(?:амулет|медальон|кольцо|браслет|копь[её]|оружи[ея]|кинжал|меч|шлем)\b[^.!?\n]{0,65}"
+        r"\b(?:падает|выпадает|упасть|упал\w*|отлетает|ударяется|соскальзывает|покатил\w*)\b",
         prose,
         re.I,
     ):

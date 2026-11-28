@@ -127,7 +127,8 @@ def creation_schema(current):
     from rpg_vkr.domain.genesis import array, record
 
     text, integer = {"type": "string"}, {"type": "integer"}
-    actor = {"appearance": text, "hp_max": integer, "goals": array(text, 1, 3)}
+    hp = integer | {"minimum": 1, "maximum": 100_000}
+    actor = {"appearance": text, "hp_max": hp, "goals": array(text, 1, 3)}
     abilities = {name: {"type": "integer", "minimum": 1, "maximum": 30} for name in ABILITY_NAMES}
     item = record(
         {"public_object_type": text, "public_appearance": text},
@@ -139,29 +140,39 @@ def creation_schema(current):
         ("item", ["miscellaneous", "quest", "armour", "weapons", "medicine"], item),
         ("material", ["materials"], item),
     )
-    definition = {
-        "anyOf": [
+    catalog = []
+    for kind, categories, properties in variants:
+        definition = record(
+            {
+                "id": text,
+                "name": text,
+                "kind": {"enum": [kind]},
+                "categories": array({"enum": categories}, 1, 1),
+                "properties": properties,
+            },
+            {
+                "price_cp": {
+                    "anyOf": [integer | {"minimum": 0, "maximum": 1_000_000_000}, {"type": "null"}]
+                }
+            },
+        )
+        state = (
+            record({}, {"hp": hp, "gold_cp": integer | {"minimum": 0, "maximum": 1_000_000_000}})
+            if kind == "actor"
+            else record({})
+        )
+        entity = record(
+            {"id": text, "definition_id": text, "parent_id": {"enum": [current]}, "state": state}
+        )
+        catalog.append(
             record(
                 {
-                    "id": text,
-                    "name": text,
-                    "kind": {"enum": [kind]},
-                    "categories": array({"enum": categories}, 1, 1),
-                    "properties": properties,
-                },
-                {"price_cp": {"anyOf": [integer, {"type": "null"}]}},
+                    "definitions": array(definition, 1, 1),
+                    "entities": array(entity, 1, 1),
+                    "reason": text,
+                }
             )
-            for kind, categories, properties in variants
-        ]
-    }
-    entity = record(
-        {
-            "id": text,
-            "definition_id": text,
-            "parent_id": {"type": "string", "enum": [current]},
-            "state": record({}, {"hp": integer, "gold_cp": integer}),
-        }
-    )
+        )
     empty = array(text, 0, 0)
     return record(
         {
@@ -169,13 +180,7 @@ def creation_schema(current):
             "places": empty,
             "queries": empty,
             "check": {"type": "string", "enum": ["none"]},
-            "catalog": record(
-                {
-                    "definitions": array(definition, 1, 1),
-                    "entities": array(entity, 1, 1),
-                    "reason": text,
-                }
-            ),
+            "catalog": {"anyOf": catalog},
         }
     )
 
@@ -211,6 +216,7 @@ def validate_creation(additions, definitions, entities, current):
     if entity.definition_id != definition.id or entity.parent_id != current or entity.owner_id:
         raise ValueError("Экземпляр нового типа должен появиться в текущем месте.")
     props = definition.properties
+    state = entity.state or {}
     if definition.kind == "actor":
         from rpg_vkr.domain.character import ABILITY_NAMES
 
@@ -230,9 +236,17 @@ def validate_creation(additions, definitions, entities, current):
         required = (
             ("appearance", "occupation") if "npcs" in definition.categories else ("appearance",)
         )
-        if (entity.state or {}).get("hp", props["hp_max"]) != props["hp_max"]:
+        if state.get("hp", props["hp_max"]) != props["hp_max"]:
             raise ValueError("Начальное здоровье существа должно совпадать с его карточкой.")
+        if (
+            set(state) - {"hp", "gold_cp"}
+            or type(state.get("gold_cp", 0)) is not int
+            or not 0 <= state.get("gold_cp", 0) <= 1_000_000_000
+        ):
+            raise ValueError("Недопустимое начальное состояние нового существа.")
     else:
+        if state:
+            raise ValueError("Новый предмет не содержит состояния персонажа.")
         required = ("public_object_type", "public_appearance")
     if any(not isinstance(props.get(key), str) or not props[key].strip() for key in required):
         raise ValueError("Заполните наблюдаемый вид и обязательные свойства новой сущности.")

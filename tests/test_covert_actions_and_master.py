@@ -441,6 +441,17 @@ def test_explicit_catalog_creation_requires_a_visible_complete_instance():
     assert entities[0].state["hp"] == 4
     with pytest.raises(ValueError, match="в текущем месте"):
         validate_creation(additions, (otter,), (entity,), "yard")
+    valve = Definition(
+        "valve_type",
+        "Клапан",
+        "item",
+        ("miscellaneous",),
+        {"public_object_type": "заслонка", "public_appearance": "медная"},
+    )
+    with pytest.raises(ValueError, match="состояния персонажа"):
+        validate_creation(
+            additions, (valve,), (Entity("valve", valve.id, "street", state={"hp": 4}),), "street"
+        )
 
 
 def test_city_roster_and_unavailable_quote_use_registered_entities():
@@ -451,4 +462,22 @@ def test_city_roster_and_unavailable_quote_use_registered_entities():
     assert "нет торговца" in local_known_reply(
         session, "Можно ли прямо сейчас купить местный товар и сколько он стоит? Только спрашиваю."
     )
+    assert "нет торговца" in local_known_reply(
+        session, "Раз здесь столько переплётчиков, у ворот точно можно купить бумагу?"
+    )
+    assert not local_known_reply(session, "Бумага в продаже? Если да, куплю.")
     assert session.to_dict() == before
+
+
+def test_aimed_hit_cannot_move_gear_in_prose_only():
+    with pytest.raises(ValueError, match="положение экипировки"):
+        check_story_quality(
+            "Дозорный погибает. Его копьё с глухим стуком падает на камни.",
+            build_frame(courtyard(0, owner_rules=1)),
+            "Наношу смертельный удар.",
+            campaign={
+                "resolution": [
+                    {"aim_outcome": "fatal", "death": True, "hit": True, "defeated": True}
+                ]
+            },
+        )
