@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from rpg_vkr.domain.campaign import plain
 from rpg_vkr.domain.interactions import Place, identifier
-from rpg_vkr.domain.spatial import Position, Route, SpatialMap
+from rpg_vkr.domain.spatial import MAX_ROUTE_DISTANCE_M, Position, Route, SpatialMap
 
 REVISION = 1
 STAGE_ATTEMPTS = 2
@@ -56,7 +56,7 @@ RULES = {
     3: (
         "Опиши центральную территорию и от одной до пяти соседних областей. "
         "У каждой области есть путь из центра. "
-        "Дистанция в целых метрах или null, если неизвестна."
+        "Дистанция от 1 до 20000000 целых метров или null, если неизвестна."
     ),
     4: (
         "От двух до восьми фракций на известных территориях. "
@@ -74,7 +74,7 @@ RULES = {
     7: (
         "Выбери существующую глобальную территорию. Опиши стартовое место center и от одного "
         "до пяти разных соседних мест с проходимым путём из center. "
-        "Для путей укажи целые метры или null для неизвестного расстояния."
+        "Для путей укажи от 1 до 20000000 целых метров. Для неизвестного расстояния укажи null."
     ),
     8: (
         "Первая сцена происходит в start. Напиши вступление на русском и создай хотя бы одного "
@@ -128,7 +128,12 @@ def output_schema(step, prior):
                 {
                     "name": text,
                     "description": text,
-                    "distance_m": {"anyOf": [integer, {"type": "null"}]},
+                    "distance_m": {
+                        "anyOf": [
+                            integer | {"minimum": 1, "maximum": MAX_ROUTE_DISTANCE_M},
+                            {"type": "null"},
+                        ]
+                    },
                     "bidirectional": {"type": "boolean"},
                 }
             ),
@@ -387,6 +392,9 @@ def compile_geography(step, value, prior):
     for index, row in enumerate(items(value["neighbors"], 1, 5), start=1):
         fields(row, "name description distance_m bidirectional")
         target = prefix + str(index)
+        distance = row["distance_m"]
+        if type(distance) is int and not 1 <= distance <= MAX_ROUTE_DISTANCE_M:
+            distance = None
         places.append(
             {"id": target, "parent": start, "name": row["name"], "description": row["description"]}
         )
@@ -395,7 +403,7 @@ def compile_geography(step, value, prior):
                 "id": f"{prefix}route_{index}",
                 "origin": start,
                 "destination": target,
-                "distance_m": row["distance_m"],
+                "distance_m": distance,
                 "bidirectional": row["bidirectional"],
             }
         )

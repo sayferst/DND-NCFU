@@ -7,7 +7,7 @@ from test_adventure import hero, world_value
 from test_local_narrator import wait_for
 from test_v2_account_access import PASSWORD, running
 
-from rpg_vkr.domain.genesis import profile
+from rpg_vkr.domain.genesis import compile_geography, profile, validate_stage
 from rpg_vkr.narrative.master import local_economy
 from rpg_vkr.narrative.ollama import OllamaClient
 from rpg_vkr.storage.slots import SaveSlots
@@ -78,6 +78,24 @@ def components():
         },
         8: {key: world[key] for key in ("opening", "definitions", "entities")},
     }
+
+
+def test_generated_out_of_range_route_is_unknown_without_losing_its_link():
+    geography = {
+        "center": {"name": "Перевал", "description": "На ветру."},
+        "neighbors": [
+            {
+                "name": "Долина",
+                "description": "Под склоном.",
+                "distance_m": 0,
+                "bidirectional": True,
+            }
+        ],
+    }
+    compiled = compile_geography(3, geography, [])
+    validate_stage(3, compiled, [])
+    assert compiled["routes"][0]["distance_m"] is None
+    assert compiled["routes"][0]["destination"] == "region_1"
 
 
 def test_v2_resume_after_interruption_preserves_world_and_dice(qt_app, tmp_path, monkeypatch):

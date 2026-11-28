@@ -4,6 +4,7 @@ import re
 from dataclasses import asdict, dataclass, replace
 
 KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
+MAX_ROUTE_DISTANCE_M = 20_000_000
 
 
 def key(value):
@@ -36,7 +37,10 @@ class Route:
             or type(self.bidirectional) is not bool
             or (
                 self.distance_m is not None
-                and (type(self.distance_m) is not int or not 1 <= self.distance_m <= 20_000_000)
+                and (
+                    type(self.distance_m) is not int
+                    or not 1 <= self.distance_m <= MAX_ROUTE_DISTANCE_M
+                )
             )
         ):
             raise ValueError("Неверное направление или расстояние маршрута в метрах.")
