@@ -145,10 +145,10 @@ def validate_reply(text, current):
     return additions, definitions, entities
 
 
-def examples(policy):
+def examples(policy, scenes=SCENES):
     from training.master_corpus_engine import world
 
-    for row in SCENES:
+    for row in scenes:
         (
             split,
             group,

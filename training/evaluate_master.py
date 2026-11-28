@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from collections import Counter
 from contextlib import nullcontext
 from pathlib import Path
@@ -48,37 +49,61 @@ def evaluate_case(row, response):
     except (ValueError, KeyError, TypeError) as error:
         checks["automatic_validation"] = False
         result["validation_reason"] = str(error)
+    for axis, rule in row.get("diagnostics", {}).items():
+        checks[axis] = all(
+            re.search(pattern, reply, re.I) for pattern in rule.get("require", ())
+        ) and not any(re.search(pattern, reply, re.I) for pattern in rule.get("forbid", ()))
     return result
 
 
 def compare_adapter(model, tokenizer, dataset, output):
     """Evaluate base and adapter on the same NF4 model, after checkpoint selection."""
+    manifest, parts = verify(dataset)
+    return compare_pairs(
+        model,
+        tokenizer,
+        {split: parts[split] for split in ("test", "ood")},
+        output / "master-paired-generations.jsonl",
+        manifest["sha256"],
+    )
+
+
+def compare_pairs(model, tokenizer, parts, output, dataset_sha256, *, batch_size=1):
     import torch
 
-    manifest, parts = verify(dataset)
-    scores = {split: {name: Counter() for name in ("base", "adapter")} for split in ("test", "ood")}
+    scores = {split: {name: Counter() for name in ("base", "adapter")} for split in parts}
     model.gradient_checkpointing_disable()
     model.eval()
     torch.cuda.empty_cache()
-    with (output / "master-paired-generations.jsonl").open("x", encoding="utf-8") as stream:
+    tokenizer.padding_side = "left"
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    eos = model.generation_config.eos_token_id
+    eos_ids = set(eos if isinstance(eos, list) else [eos])
+    with output.open("x", encoding="utf-8") as stream:
         for split, results in scores.items():
-            for row in parts[split]:
+            for offset in range(0, len(parts[split]), batch_size):
+                batch = parts[split][offset : offset + batch_size]
                 inputs = tokenizer.apply_chat_template(
-                    messages(row),
+                    [messages(row) for row in batch],
                     tokenize=True,
                     add_generation_prompt=True,
                     enable_thinking=False,
+                    padding=True,
                     return_dict=True,
                     return_tensors="pt",
                 ).to(model.device)
                 prompt_length = inputs["input_ids"].shape[1]
-                limit = 512 if row.get("task") == "catalog_creation" else 320
-                sample = {
-                    "id": row["sample_id"],
-                    "topic": row["topic"],
-                    "split": split,
-                    "dataset_sha256": manifest["sha256"],
-                }
+                limit = 512 if any(row.get("task") == "catalog_creation" for row in batch) else 320
+                samples = [
+                    {
+                        "id": row["sample_id"],
+                        "topic": row["topic"],
+                        "split": split,
+                        "dataset_sha256": dataset_sha256,
+                    }
+                    for row in batch
+                ]
                 for mode in ("base", "adapter"):
                     start = perf_counter()
                     with model.disable_adapter() if mode == "base" else nullcontext():
@@ -86,30 +111,37 @@ def compare_adapter(model, tokenizer, dataset, output):
                             generated = model.generate(
                                 **inputs, max_new_tokens=limit, do_sample=False, use_cache=True
                             )
-                    tokens = generated[0, prompt_length:]
-                    reply = tokenizer.decode(tokens, skip_special_tokens=True).strip()
-                    measured = evaluate_case(
-                        row,
-                        {
-                            "choices": [
-                                {
-                                    "message": {"content": reply},
-                                    "finish_reason": "length" if len(tokens) == limit else "stop",
-                                }
-                            ]
-                        },
-                    )
-                    results[mode].update(
-                        key for key, passed in measured["checks"].items() if passed
-                    )
-                    sample[mode] = {
-                        **measured,
-                        "tokens": len(tokens),
-                        "seconds": round(perf_counter() - start, 2),
-                    }
-                stream.write(json.dumps(sample, ensure_ascii=False) + "\n")
+                    elapsed = round(perf_counter() - start, 2)
+                    for row, sample, tail in zip(
+                        batch, samples, generated[:, prompt_length:].tolist(), strict=True
+                    ):
+                        stop = next((i for i, token in enumerate(tail) if token in eos_ids), None)
+                        tokens = tail[:stop] if stop is not None else tail
+                        reply = tokenizer.decode(tokens, skip_special_tokens=True).strip()
+                        measured = evaluate_case(
+                            row,
+                            {
+                                "choices": [
+                                    {
+                                        "message": {"content": reply},
+                                        "finish_reason": "stop" if stop is not None else "length",
+                                    }
+                                ]
+                            },
+                        )
+                        results[mode].update(
+                            key for key, passed in measured["checks"].items() if passed
+                        )
+                        sample[mode] = {
+                            **measured,
+                            "tokens": len(tokens),
+                            "batch_seconds": elapsed,
+                            "batch_size": len(batch),
+                        }
+                for sample in samples:
+                    stream.write(json.dumps(sample, ensure_ascii=False) + "\n")
                 stream.flush()
-                print("pair", split, row["sample_id"], flush=True)
+                print("pairs", split, ", ".join(sample["id"] for sample in samples), flush=True)
     return scores
 
 

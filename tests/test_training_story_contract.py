@@ -6,7 +6,7 @@ import pytest
 from test_team_encounters import hero, perform
 
 from rpg_vkr.narrative.context import build_frame
-from rpg_vkr.narrative.failures import NarrativeConflict
+from rpg_vkr.narrative.failures import NarrativeConflict, ResponseFormatError
 from rpg_vkr.narrative.master import campaign_context
 from rpg_vkr.narrative.story import validate_story_text
 from rpg_vkr.narrative.story_quality import check_story_quality
@@ -32,6 +32,11 @@ def test_metaphors_and_received_answer_do_not_create_rewards_or_death(text):
 def test_unconfirmed_numeric_reward_remains_rejected():
     with pytest.raises(NarrativeConflict):
         validate_story_text("Вы получили 100 золотых монет и 100 очков опыта.")
+
+
+def test_exported_reasoning_header_is_rejected_even_with_a_valid_story():
+    with pytest.raises(ResponseFormatError, match="Служебная метка"):
+        validate_story_text("-\nthought\nВы подбираете бронзовый медальон.", confirmed=True)
 
 
 def test_group_receipt_reaches_writer_and_cannot_end_an_active_encounter():

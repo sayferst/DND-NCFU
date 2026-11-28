@@ -239,6 +239,8 @@ def validate_story_text(text, *, confirmed=False, legacy=False):
         raise ResponseFormatError("Пустой или слишком большой текст рассказа.")
     if any(ord(c) < 32 and c not in "\n\t" for c in text) or re.search(r"<[^>]+>", text):
         raise ResponseFormatError("В ответе недопустимая разметка или управляющие символы.")
+    if re.search(r"(?im)^\s*(?:[-—#]+\s*)?(?:thought|analysis|reasoning|final)\s*:?[ \t]*$", text):
+        raise ResponseFormatError("Служебная метка модели не относится к рассказу.")
     if re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", text):
         raise ResponseFormatError("В ответе посторонний язык; нужен русский текст.")
     if not re.search(r"[А-Яа-яЁё]", text):
