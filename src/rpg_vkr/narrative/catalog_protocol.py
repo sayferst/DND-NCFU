@@ -77,6 +77,151 @@ def resolve_action_reference(state, command, text):
     return {"command": command, "args": {key: matches[0]}}
 
 
+def creation_messages(state, text, world_brief=""):
+    import json
+
+    from rpg_vkr.narrative.object_prompt import OBJECT_CREATION_GUIDE
+
+    known = {
+        key: state[key]
+        for key in (
+            "current",
+            "place",
+            "actors_here",
+            "public_objects",
+            "local_economy",
+            "category_codes",
+        )
+        if key in state
+    }
+    system = (
+        "Подготовь предложение создать сущность для настольной RPG. Верни только JSON "
+        '{"steps":[],"places":[],"check":"none","queries":[],"catalog":'
+        '{"definitions":[],"entities":[],"reason":"Видимое появление"}}. '
+        "Добавь тип с полями id,name,kind,properties,categories и экземпляр с полями "
+        "id,definition_id,parent_id,state. Идентификаторы новые, латиницей. "
+        "Экземпляр размещай в state.current, не у героя. "
+        'NPC: kind=actor,categories=["npcs"], properties с hp_max,appearance,occupation,goals. '
+        'Животное: kind=actor,categories=["creatures"], свойства hp_max,appearance,goals, '
+        'creature_type="beast". goals — список строк. У обычного жителя hp_max обычно 8, '
+        "у небольшого животного 4. Если state.hp указан, он равен hp_max. "
+        'Обычный предмет: kind=item,categories=["miscellaneous"]. Сюжетный предмет: '
+        'kind=item,categories=["quest"], в публичных полях только наблюдаемые признаки. '
+        "Не добавляй покупку, магические эффекты, новые пути или предметы в инвентаре героя. "
+        "Установленные предметы и персонажей не дублируй. " + OBJECT_CREATION_GUIDE
+    )
+    return [
+        {"role": "system", "content": system},
+        {
+            "role": "user",
+            "content": json.dumps(
+                {"state": known, "player_message": text, "world_brief": world_brief},
+                ensure_ascii=False,
+            ),
+        },
+    ]
+
+
+def creation_schema(current):
+    from rpg_vkr.domain.genesis import array, record
+
+    text, integer = {"type": "string"}, {"type": "integer"}
+    actor = {"appearance": text, "hp_max": integer, "goals": array(text, 1, 3)}
+    item = record(
+        {"public_object_type": text, "public_appearance": text},
+        {"public_purpose": text, "public_material": text, "portable": {"type": "boolean"}},
+    )
+    variants = (
+        ("actor", ["npcs"], record(actor | {"occupation": text}, {"class": text})),
+        ("actor", ["creatures"], record(actor | {"creature_type": {"enum": ["beast"]}})),
+        ("item", ["miscellaneous", "quest", "armour", "weapons", "medicine"], item),
+        ("material", ["materials"], item),
+    )
+    definition = {
+        "anyOf": [
+            record(
+                {
+                    "id": text,
+                    "name": text,
+                    "kind": {"enum": [kind]},
+                    "categories": array({"enum": categories}, 1, 1),
+                    "properties": properties,
+                },
+                {"price_cp": {"anyOf": [integer, {"type": "null"}]}},
+            )
+            for kind, categories, properties in variants
+        ]
+    }
+    entity = record(
+        {
+            "id": text,
+            "definition_id": text,
+            "parent_id": {"type": "string", "enum": [current]},
+            "state": record({}, {"hp": integer, "gold_cp": integer}),
+        }
+    )
+    empty = array(text, 0, 0)
+    return record(
+        {
+            "steps": empty,
+            "places": empty,
+            "queries": empty,
+            "check": {"type": "string", "enum": ["none"]},
+            "catalog": record(
+                {
+                    "definitions": array(definition, 1, 1),
+                    "entities": array(entity, 1, 1),
+                    "reason": text,
+                }
+            ),
+        }
+    )
+
+
+def explicit_creation(text):
+    """Recognize the player's out-of-character request to introduce something new."""
+    import re
+
+    from rpg_vkr.narrative.speech import unquoted
+
+    value = unquoted(text)
+    if re.search(r"\bwl_[a-z0-9_]+\b|\bиз\s+(?:готового\s+)?(?:каталога|справочника)\b", value):
+        return False
+    return not re.search(r"\bне\s+(?:добавь|введи|создай|зарегистрируй)\b", value) and bool(
+        re.search(
+            r"\b(?:добавь|введи|создай|зарегистрируй)\b|\bпусть\b[^.!?]{0,50}\bпоявится\b|"
+            r"\bпусть\s+это\s+будет\b[^.!?]{0,35}\b(?:животное|персонаж|предмет)\b",
+            value,
+        )
+    )
+
+
+def validate_creation(additions, definitions, entities, current):
+    if len(definitions) != 1 or len(entities) != 1 or not additions["reason"].strip():
+        raise ValueError("Для появления нужны один тип, один экземпляр и причина.")
+    definition, entity = definitions[0], entities[0]
+    if entity.definition_id != definition.id or entity.parent_id != current or entity.owner_id:
+        raise ValueError("Экземпляр нового типа должен появиться в текущем месте.")
+    props = definition.properties
+    if definition.kind == "actor":
+        goals = props.get("goals")
+        if (
+            not isinstance(goals, list)
+            or not goals
+            or any(not isinstance(goal, str) or not goal.strip() for goal in goals)
+        ):
+            raise ValueError("Добавьте собственную цель или привычное поведение существа.")
+        required = (
+            ("appearance", "occupation") if "npcs" in definition.categories else ("appearance",)
+        )
+        if (entity.state or {}).get("hp", props["hp_max"]) != props["hp_max"]:
+            raise ValueError("Начальное здоровье существа должно совпадать с его карточкой.")
+    else:
+        required = ("public_object_type", "public_appearance")
+    if any(not isinstance(props.get(key), str) or not props[key].strip() for key in required):
+        raise ValueError("Заполните наблюдаемый вид и обязательные свойства новой сущности.")
+
+
 def previously_described_accessory(session, query):
     """Propose a physical instance from a prior, unambiguous worn-item description."""
     import hashlib
@@ -145,6 +290,8 @@ def validate_proposal(value, plan, state):
     allowed, required = (OWNER_PARAMETERS if command in OWNER_PARAMETERS else PARAMETERS)[command]
     if not required <= args.keys() <= allowed:
         raise ValueError("Неверные параметры игрового действия.")
+    if command == "attack" and "aim" in args:
+        raise ValueError("Прицельную атаку определяет заявка игрока.")
     if command == "overcast" and args.get("payment") not in ("hp", "exhaustion"):
         raise ValueError("Нужен явный выбор цены перерасхода.")
     if command == "construct" and (

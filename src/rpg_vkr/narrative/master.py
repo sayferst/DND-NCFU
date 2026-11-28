@@ -25,6 +25,20 @@ def master_reply(session, meaning):
     return build_frame(session).scene
 
 
+def local_economy(session):
+    if not session.generated_world:
+        return None
+    canon = session.chronicle.seed.canon
+    if not canon:
+        return None
+    _, _, _, economy, _, region = canon["stages"]
+    if session.current_place_id not in {place["id"] for place in region["places"]}:
+        return None
+    return next(
+        (row for row in economy["economy"] if row["territory"] == region["territory"]), None
+    )
+
+
 def campaign_context(session, target="", *, query=""):
     from rpg_vkr.domain.d20_progression import SKILLS
 
@@ -82,7 +96,11 @@ def campaign_context(session, target="", *, query=""):
 
         index = CatalogIndex(session)
         try:
-            for entity in session.catalog.entities:
+            entities = sorted(
+                session.catalog.entities,
+                key=lambda entity: (entity.id != target, entity.parent_id == "hero"),
+            )
+            for entity in entities:
                 value = index.narrator_record(entity.id)
                 if value and value["entity"]["parent_id"] in {session.current_place_id, "hero"}:
                     catalog_scene.append(value)
@@ -203,6 +221,7 @@ def campaign_context(session, target="", *, query=""):
                             "hit": attack["hit"],
                             "defeated": attack["defeated"],
                             "death": bool(target and (target.state or {}).get("life") == "dead"),
+                            "aim_outcome": attack.get("aim_outcome"),
                             "rolled": True,
                             "summary": present_turn(last).story,
                             "notes": [],
@@ -291,6 +310,7 @@ def campaign_context(session, target="", *, query=""):
             )
     return {
         **public_simulation,
+        "local_economy": local_economy(session),
         "d20_skills": (
             {
                 "level": d20.level,

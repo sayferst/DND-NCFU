@@ -136,6 +136,26 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
         if sentences > limit or len(words(text)) > 50:
             issues.append("Игрок просит короткий ответ. Убери повтор и лишние подробности.")
     resolution = campaign.get("resolution") or []
+    reasons = {
+        "armour": r"шлем|забрал|доспех|брон",
+        "reflected": r"отраж|отброс\w*.*маг",
+        "warded": r"маг\w*\s+(?:преград|защит|барьер)|чар\w*",
+        "parried": r"отби|парир|отв[её]л\w*\s+клин",
+        "evaded": r"уверн|уклони|отступ|пригнул|уходит|отпрян",
+        "off_target": r"смещ|в другое место|отвод|отвед|вместо",
+        "fatal": r"погиб|смерт|умер|м[её]ртв",
+    }
+    for attack in resolution:
+        reason = reasons.get(attack.get("aim_outcome"))
+        if reason and not re.search(reason, prose, re.I):
+            issues.append("Сохрани указанную движком причину исхода прицельной атаки.")
+    if any(entry.get("aim_outcome") for entry in resolution) and re.search(
+        r"\b(?:амулет|медальон|кольцо|браслет)\b[^.!?\n]{0,65}"
+        r"\b(?:падает|падает\w*|летит|отлетает|ударяется|соскальзывает|покатил\w*)\b",
+        prose,
+        re.I,
+    ):
+        issues.append("Исход атаки не менял положение экипировки. Не добавляй перемещение вещи.")
     if not resolution and re.search(
         r"\b(?:погибает|погиб|замертво|мертвым|смертельный удар|удар приходится|"
         r"удар достигает цели)\b",
@@ -157,12 +177,16 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
             re.I,
         ):
             issues.append("Атака не подтвердила гибель. Сохрани состояние цели из квитанции.")
-    if resolution and not any(entry.get("defeated") for entry in resolution) and re.search(
-        r"\b(?:лиши\w*\b[^.!?\n]{0,45}\bсознани\w*|"
-        r"потер\w*\s+сознание|сознание\s+(?:угаса\w*|гас\w*)|"
-        r"без\s+сознания|погружа\w*\s+в\s+глубокий\s+шок)\b",
-        prose,
-        re.I,
+    if (
+        resolution
+        and not any(entry.get("defeated") for entry in resolution)
+        and re.search(
+            r"\b(?:лиши\w*\b[^.!?\n]{0,45}\bсознани\w*|"
+            r"потер\w*\s+сознание|сознание\s+(?:угаса\w*|гас\w*)|"
+            r"без\s+сознания|погружа\w*\s+в\s+глубокий\s+шок)\b",
+            prose,
+            re.I,
+        )
     ):
         issues.append("Движок не подтвердил потерю сознания от этой атаки.")
     receipt = campaign.get("receipt") or {}
@@ -172,11 +196,18 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
     ):
         issues.append("Предмет остался у прежнего держателя. Не описывай удачное взятие.")
     if steps.get("look") == "not_executed" and re.search(
-        r"\b(?:осматриваете|рассматриваете|(?:успеваете|успели)\s+(?:внимательно\s+)?осмотреть)\b",
+        r"\b(?:осматриваете|рассматриваете|при\s+(?:ближайшем|внимательном)\s+рассмотрении|"
+        r"(?:успеваете|успели)\s+(?:внимательно\s+)?осмотреть)\b",
         prose,
         re.I,
     ):
         issues.append("Осмотр не состоялся. Опиши только осуществлённую попытку.")
+    if steps.get("take") == "failed" and re.search(
+        r"\b(?:невидим\w*\s+преград\w*|магическ\w*\s+(?:барьер|защит\w*)|прокляти\w*)\b",
+        prose,
+        re.I,
+    ):
+        issues.append("Квитанция не подтверждает магическую причину неудачного взятия.")
     if "unlock" in steps and re.search(
         r"\b(?:внутри\s+(?:сундук\w*\s+)?(?:пуст\w*|леж\w*|нет|вид\w*)|"
         r"на дне\s+(?:вид\w*|леж\w*|сундук\w*)|"

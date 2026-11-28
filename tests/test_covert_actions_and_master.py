@@ -3,23 +3,34 @@ from types import SimpleNamespace
 import pytest
 
 from rpg_vkr.domain.adventure import build_world
+from rpg_vkr.domain.aimed_attacks import zone_outcome
+from rpg_vkr.domain.catalog import Definition, Entity, unresisting_actors
+from rpg_vkr.domain.catalog_engine import Engine
 from rpg_vkr.domain.character import ABILITY_NAMES, Character
 from rpg_vkr.domain.interactions import Step, WorldPlan, covert_intention
 from rpg_vkr.domain.receipts import receipt
 from rpg_vkr.domain.unified import CLASSES
 from rpg_vkr.narrative.actions import explicit_attack
 from rpg_vkr.narrative.catalog_protocol import (
+    creation_messages,
+    creation_schema,
+    explicit_creation,
     previously_described_accessory,
     resolve_action_reference,
+    validate_creation,
 )
 from rpg_vkr.narrative.context import build_frame
 from rpg_vkr.narrative.master import campaign_context
 from rpg_vkr.narrative.presentation import present_turn
-from rpg_vkr.narrative.story import checked_result_fallback, validate_story_text
+from rpg_vkr.narrative.story import (
+    checked_result_fallback,
+    recovered_accessory_result,
+    validate_story_text,
+)
 from rpg_vkr.narrative.story_quality import check_story_quality
 from rpg_vkr.storage.slots import SaveSlots
 from rpg_vkr.ui.narrator_panel import local_known_reply, resolve_explicit_turn
-from rpg_vkr.unified_session import UnifiedSession
+from rpg_vkr.unified_session import UnifiedSession, context
 
 
 def courtyard(seed, *, owner_rules=0):
@@ -321,3 +332,106 @@ def test_fallback_preserves_failed_take_and_incomplete_inspection():
             "Атакую писаря.",
             campaign={"resolution": [{"hit": True, "rolled": True, "defeated": False}]},
         )
+
+
+def test_exposed_npc_aimed_attack_with_two_is_fatal_and_replays(tmp_path):
+    session = courtyard(0, owner_rules=1)
+    turn = session.submit_actor_attempt(
+        "Отрубаю писарю голову", "scribe", "attack", True, "Атака", "test"
+    )
+    assert turn.gameplay["args"]["aim"] == "neck-v1"
+    outcomes = turn.gameplay["result"]
+    assert [r["total"] for r in outcomes["rolls"] if r["reason"] == "Атака"] == [2]
+    assert receipt(session)["steps"] == [
+        {"operation": "attack", "target": "scribe", "status": "completed", "aim_outcome": "fatal"}
+    ]
+    scribe = next(entity for entity in session.catalog.entities if entity.id == "scribe")
+    assert scribe.state["life"] == "dead"
+    slots = SaveSlots(tmp_path)
+    slots.save(1, session)
+    assert slots.load(1).to_dict() == session.to_dict()
+
+
+def test_saved_attack_without_aim_version_replays_with_old_rules(tmp_path):
+    session = courtyard(0, owner_rules=1)
+    session._replaying = True
+    turn = session.submit_actor_attempt(
+        "Отрубаю писарю голову", "scribe", "attack", True, "Атака", "test"
+    )
+    assert "aim" not in turn.gameplay["args"]
+    assert not turn.gameplay["result"]["attacks"][0]["hit"]
+    slots = SaveSlots(tmp_path)
+    slots.save(1, session)
+    loaded = slots.load(1)
+    assert loaded.to_dict() == session.to_dict()
+    assert not loaded._replaying
+
+
+def test_accessory_on_defeated_owner_is_taken_and_examined_without_roll(tmp_path):
+    session = courtyard(0, owner_rules=1)
+    session.submit_actor_attempt("Срубаю писарю голову", "scribe", "attack", True, "Атака", "test")
+    definition = Definition("story_type_amulet", "Амулет", "item", ("miscellaneous",), {})
+    entity = Entity("story_item_amulet", definition.id, "scribe", "scribe")
+    session.register_catalog("Амулет", (definition,), (entity,), "Предмет из сцены", "test")
+    actors = unresisting_actors(session.catalog, session.interaction_state())
+    assert actors == ("scribe",)
+    plan = WorldPlan((Step("take", entity.id), Step("look", entity.id)), unresisting=actors)
+    before = session.dice.checkpoint()
+    turn = session.submit_interaction("Заберу и осмотрю амулет", plan, confirmed_plan=True)
+    assert turn.roll is None and session.dice.checkpoint() == before
+    assert [step["status"] for step in receipt(session)["steps"]] == ["completed", "completed"]
+    assert recovered_accessory_result({"receipt": receipt(session)}).startswith("Теперь украшение")
+    assert next(t for t in session.interaction_state().things if t.id == entity.id).holder == "hero"
+    slots = SaveSlots(tmp_path)
+    slots.save(1, session)
+    assert slots.load(1).to_dict() == session.to_dict()
+
+
+def test_aimed_attack_uses_equipped_protection_magic_and_reaction():
+    session = courtyard(0, owner_rules=1)
+    engine = Engine(session.gameplay, context(session), session.dice, {})
+    engine.definitions["helmet_type"] = Definition(
+        "helmet_type", "Защитный шлем", "item", ("armour",), {"protects_neck": True}
+    )
+    engine.actors["helmet"] = Entity(
+        "helmet", "helmet_type", "scribe", "scribe", state={"condition": 10, "equipped": False}
+    )
+    assert zone_outcome(engine, "scribe", 2, 8, 10) == "on_target"
+    engine.actors["helmet"].state["equipped"] = True
+    assert zone_outcome(engine, "scribe", 20, 26, 10) == "armour"
+    engine.actors["helmet"].state["condition"] = 0
+    engine.state["battle"] = {"round": 3}
+    assert zone_outcome(engine, "scribe", 2, 8, 10) == "evaded"
+    assert zone_outcome(engine, "scribe", 8, 12, 10) == "off_target"
+    engine.status("scribe", "shield", 4, 2)
+    assert zone_outcome(engine, "scribe", 2, 8, 10) == "warded"
+    engine.status("scribe", "reflect", 4, 2)
+    assert zone_outcome(engine, "scribe", 2, 8, 10) == "reflected"
+    assert zone_outcome(engine, "scribe", 20, 26, 10) == "on_target"
+
+
+def test_explicit_catalog_creation_requires_a_visible_complete_instance():
+    assert explicit_creation("Пусть это будет отдельное животное в этой сцене.")
+    assert not explicit_creation("Не добавь ничего в сцену, я только осматриваюсь.")
+    state = {"current": "street", "actors_here": ["scribe"], "private_plot": "тайна"}
+    prompt = creation_messages(state, "Введи выдру в сцену.")
+    assert "тайна" not in prompt[1]["content"]
+    assert creation_schema("street")["required"] == [
+        "steps",
+        "places",
+        "queries",
+        "check",
+        "catalog",
+    ]
+    otter = Definition(
+        "otter_type",
+        "Выдра",
+        "actor",
+        ("creatures",),
+        {"appearance": "Мокрая шерсть", "goals": ["Ищет рыбу"], "hp_max": 4},
+    )
+    entity = Entity("otter", otter.id, "street", state={"hp": 4})
+    additions = {"reason": "Выдра вынырнула под мостом"}
+    validate_creation(additions, (otter,), (entity,), "street")
+    with pytest.raises(ValueError, match="в текущем месте"):
+        validate_creation(additions, (otter,), (entity,), "yard")

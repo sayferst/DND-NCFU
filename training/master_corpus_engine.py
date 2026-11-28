@@ -13,10 +13,12 @@ SCENARIOS = (
 )
 
 
-def world(seed, location, destination, chest, npc):
+def world(seed, location, destination, chest, npc, *, owner_rules=0):
     spec = CLASSES["rogue"]
     hero = Character(**dict(zip(ABILITY_NAMES, spec[3], strict=True)))
-    session = UnifiedSession.create(hero, "rogue", spec[4], seed=seed, catalog_revision=3)
+    session = UnifiedSession.create(
+        hero, "rogue", spec[4], seed=seed, catalog_revision=3, owner_rules_policy=owner_rules
+    )
     opening = f"Здесь стоят {chest.lower()} и {npc.lower()}. Рядом виден проход."
     seed_world = build_world(
         {
@@ -139,3 +141,94 @@ def examples(policy):
                 "player_message": player,
                 "assistant_reply": response,
             }
+
+
+def accessories(policy):
+    from rpg_vkr.domain.catalog import Definition, Entity, unresisting_actors
+    from rpg_vkr.domain.interactions import Step, WorldPlan
+    from rpg_vkr.domain.receipts import receipt
+    from rpg_vkr.narrative.context import build_frame
+    from rpg_vkr.narrative.presentation import present_turn
+    from rpg_vkr.narrative.story_quality import check_story_quality
+
+    cases = (
+        (
+            "train",
+            "copper-ring",
+            "Медные галереи",
+            "Кольцо",
+            "насечка поперёк ободка",
+            "Кольцо переходит к вам. При свете видна знакомая насечка поперёк ободка.",
+        ),
+        (
+            "val",
+            "tin-brooch",
+            "Фонтанный двор",
+            "Брошь",
+            "погнутая застёжка",
+            "Брошь у вас. Приглядываясь, вы видите, что её застёжка так и осталась погнутой.",
+        ),
+        (
+            "test",
+            "wood-pendant",
+            "Резной балкон",
+            "Подвеска",
+            "полоска светлого дерева",
+            "Подвеска оказывается у вас. Сквозь потемневший лак на ней видна "
+            "полоска светлого дерева.",
+        ),
+        (
+            "ood",
+            "glass-buckle",
+            "Подземная пристань",
+            "Пряжка",
+            "скол у стеклянной вставки",
+            "Теперь пряжка у вас. У края стеклянной вставки всё тот же неглубокий скол.",
+        ),
+    )
+    for split, group, place, item, detail, answer in cases:
+        session = world(0, place, "Проход", "Ларь", "Смотритель", owner_rules=1)
+        session.submit_actor_attempt(
+            "Отрубаю смотрителю голову", "resident", "attack", True, "Боевой ход", "authored-master"
+        )
+        definition = Definition(
+            "type_accessory",
+            item,
+            "item",
+            ("miscellaneous",),
+            {"portable": True, "public_object_type": item.casefold(), "public_appearance": detail},
+        )
+        entity = Entity("accessory", definition.id, "resident", "resident")
+        session.register_catalog(
+            "Примета", (definition,), (entity,), "Известная вещь", "authored-master"
+        )
+        scene = session.interaction_state()
+        plan = WorldPlan(
+            (Step("take", entity.id), Step("look", entity.id)),
+            unresisting=unresisting_actors(session.catalog, scene),
+        )
+        player = "Заберу и осмотрю украшение смотрителя."
+        turn = session.submit_interaction(player, plan, confirmed_plan=True)
+        record = receipt(session)
+        assert turn.roll is None and all(step["status"] == "completed" for step in record["steps"])
+        check_story_quality(answer, build_frame(session), player, campaign={"receipt": record})
+        yield {
+            "schema_version": policy,
+            "sample_id": group,
+            "group_id": group,
+            "split": split,
+            "topic": "take_inspect",
+            "length_hint": "Два предложения",
+            "approval_status": "authored_reference",
+            "public_context": {
+                "location": place,
+                "scene": f"Смотритель погиб. У него {item.lower()}; {detail}.",
+            },
+            "engine_receipt": {
+                **record,
+                "source": "engine_replay",
+                "public_summary": present_turn(turn).story,
+            },
+            "player_message": player,
+            "assistant_reply": answer,
+        }

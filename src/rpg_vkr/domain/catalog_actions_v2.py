@@ -26,7 +26,7 @@ PARAMETERS = {
     "wait": ({"minutes"}, {"minutes"}),
     "advance": ({"minutes"}, {"minutes"}),
     "encounter": ({"enemies", "allies"}, {"enemies"}),
-    "attack": ({"target", "lethal", "position"}, {"target"}),
+    "attack": ({"target", "lethal", "position", "aim"}, {"target"}),
     "source_move": ({"position"}, {"position"}),
     "source_escape": ({"source", "ability", "attack_index", "position"}, {"source", "ability"}),
     "library_magic": ({"item", "target"}, {"item"}),
@@ -136,6 +136,13 @@ def perform(e, command, args):
             return
     if "lethal" in args and type(args["lethal"]) is not bool:
         raise ValueError("Смертельное намерение задаётся явно.")
+    if "aim" in args and (
+        args["aim"] != "neck-v1"
+        or args.get("lethal") is not True
+        or e.state.get("catalog_revision") != 3
+        or e.state.get("owner_rules_policy") != 1
+    ):
+        raise ValueError("Недоступный режим прицельной атаки.")
     for field in ("targets", "enemies", "allies"):
         if field in args and (
             not isinstance(args[field], list) or any(not isinstance(v, str) for v in args[field])
@@ -966,6 +973,14 @@ def hit(e, attacker, target, *, source_attack=None):
             row["category"] in ("longbow", "crossbow", "focus"),
         )
     success = value == 20 or value != 1 and value + bonus >= defence
+    aim_outcome = ""
+    if attacker == "hero" and e.args.get("aim") == "neck-v1":
+        from rpg_vkr.domain.aimed_attacks import zone_outcome
+
+        if row["category"] not in {"sword", "dagger"}:
+            raise ValueError("Для заявленной игровой атаки требуется подходящее оружие.")
+        aim_outcome = zone_outcome(e, target, value, value + bonus, defence)
+        success = aim_outcome in {"on_target", "off_target"}
     amount = 0
     if success:
         amount = 0 if row["dice"] == "0d4" else e.roll(row["dice"], "Урон оружия")
@@ -980,6 +995,11 @@ def hit(e, attacker, target, *, source_attack=None):
         if critical:
             amount += 0 if row["dice"] == "0d4" else e.roll(row["dice"], "Критический урон")
         amount = max(0, amount + damage_bonus)
+        if aim_outcome == "on_target":
+            from rpg_vkr.domain.owner_rules_runtime import life
+
+            exposed = life(e, target)
+            amount = max(amount, exposed.hp + exposed.maximum)
         if target != "hero" and e.actor(target, False)[1].properties.get(
             "library_resilience_rules"
         ):
@@ -1053,6 +1073,13 @@ def hit(e, attacker, target, *, source_attack=None):
         from rpg_vkr.world_library.grapple_rules import apply as apply_grapple
 
         apply_grapple(e, attacker, target, source_attack)
+    if aim_outcome:
+        from rpg_vkr.domain.aimed_attacks import OUTCOMES
+        from rpg_vkr.domain.owner_rules_runtime import life
+
+        if aim_outcome == "on_target":
+            aim_outcome = "fatal" if life(e, target).dead else "resisted"
+        e.text.append(OUTCOMES[aim_outcome])
     e.attacks.append(
         {
             "actor_id": attacker,
@@ -1063,6 +1090,7 @@ def hit(e, attacker, target, *, source_attack=None):
             "total": value + bonus,
             "defence": defence,
             "defeated": e.hp(target) == 0,
+            **({"aim_outcome": aim_outcome} if aim_outcome else {}),
             "resolver_version": "canonical-effects-2"
             if e.state.get("catalog_revision") == 3
             else "canonical-effects-1",

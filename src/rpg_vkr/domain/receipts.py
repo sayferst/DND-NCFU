@@ -13,7 +13,7 @@ def legacy_spatial_fields(pairs):
         k: v
         for k, v in pairs
         if (v is not None or k not in {"spatial", "split_route", "journey"})
-        and (v or k not in {"positions", "route_id", "timed_travel"})
+        and (v or k not in {"positions", "route_id", "timed_travel", "unresisting"})
         and (v or k != "name" or not {"origin", "distance_m", "replaces"} <= keys)
     }
 
@@ -86,6 +86,16 @@ def receipt(session):
         ]
     if turn.gameplay and turn.gameplay["command"] == "end_hero_story":
         steps = [{"operation": "end_hero_story", "target": "hero", "status": "completed"}]
+    if turn.gameplay and turn.gameplay["args"].get("aim") == "neck-v1":
+        attack = next(a for a in turn.gameplay["result"]["attacks"] if a.get("aim_outcome"))
+        steps = [
+            {
+                "operation": "attack",
+                "target": attack["target_id"],
+                "status": "completed" if attack["hit"] else "failed",
+                "aim_outcome": attack["aim_outcome"],
+            }
+        ]
     if turn.gameplay and turn.gameplay["command"] == "grab":
         args = turn.gameplay["args"]
         attempt = next(

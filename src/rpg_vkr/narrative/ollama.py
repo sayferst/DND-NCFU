@@ -514,6 +514,32 @@ class OllamaClient(QObject):
         from rpg_vkr.narrative.story_prompt import writing_profile
 
         self._planning = {"frame": frame, "text": text, "state": state}
+        from rpg_vkr.narrative.catalog_protocol import (
+            creation_messages,
+            creation_schema,
+            explicit_creation,
+        )
+
+        if explicit_creation(text):
+            self._planning["required_creation"] = True
+            payload = {
+                "model": model,
+                "stream": False,
+                "options": {"num_predict": 1300, "temperature": 0.25},
+                "messages": creation_messages(state, text, world_brief),
+            }
+            if self.lmstudio_endpoint:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "catalog_creation",
+                        "schema": creation_schema(state["current"]),
+                    },
+                }
+            self._planning["payload"] = payload
+            self.progress.emit("Мастер готовит новую запись для этой сцены.")
+            self._start("/api/chat", "world_plan", payload)
+            return
         prompt = instruction + (
             "\n\nРежим: план изменений мира ПЕРЕД рассказом. "
             "Только JSON, без художественного текста. "
@@ -600,6 +626,8 @@ class OllamaClient(QObject):
             "Остальные действия/создание/attempt/queries пусты; цену и оплату считает движок. "
             "Торговец должен быть рядом, товар уже существует. Простая "
             "просьба показать ассортимент — не сделка. "
+            "local_economy описывает занятия и ресурсы региона. Это не список товаров в наличии, "
+            "цен или завершённых сделок. Для NPC различай профессию и личную цель. "
             "Слух отмечай rumour, секрет ведущего private=true. Не меняй HP, "
             "деньги, смерть через память. "
             "Внешность и прошлые факты не перепридумывай. Не выдавай знания "
@@ -765,6 +793,8 @@ class OllamaClient(QObject):
             + "\nИсправление формата: выведи один JSON-объект. Без текста вокруг, "
             "блоков Markdown или второго объекта. Мир ещё не изменялся.",
         }
+        if self._planning.get("required_creation") and self.last_failure:
+            messages[0]["content"] += " Исправь эту ошибку: " + self.last_failure["reason"][:300]
         self._start(
             "/api/chat",
             "world_plan",
@@ -1215,7 +1245,11 @@ class OllamaClient(QObject):
                 )
                 configured = os.environ.get("RPG_VKR_WORLD_LIBRARY")
                 tools = None
-                if kind == "world_plan" and configured:
+                if (
+                    kind == "world_plan"
+                    and configured
+                    and not self._planning.get("required_creation")
+                ):
                     from rpg_vkr.world_library.model_tools import catalog_tools
 
                     tools = catalog_tools(configured)
@@ -1640,6 +1674,19 @@ class OllamaClient(QObject):
                     raise ValueError("Неверные запросы к каталогу.")
                 if queries and (plan.steps or definitions or entities or value["check"] != "none"):
                     raise ValueError("Чтение каталога не выполняет действия.")
+                if self._planning.get("required_creation"):
+                    from rpg_vkr.narrative.catalog_protocol import validate_creation
+
+                    if (
+                        plan.steps
+                        or plan.places
+                        or queries
+                        or not isinstance(additions["reason"], str)
+                    ):
+                        raise ValueError("Регистрация выполняется отдельно от других действий.")
+                    validate_creation(
+                        additions, definitions, entities, self._planning["state"]["current"]
+                    )
                 if (definitions or entities) and value["check"] != "none":
                     raise ValueError("Создание сцены не смешивается с общей проверкой.")
                 attempt = value.get("attempt")
@@ -1872,7 +1919,10 @@ class OllamaClient(QObject):
             self._report(kind, model, raw, data, f"{type(error).__name__}: {error}")
             if (
                 kind == "world_plan"
-                and self.last_failure["code"] in {"invalid_format", "token_limit"}
+                and (
+                    self._planning.get("required_creation")
+                    or self.last_failure["code"] in {"invalid_format", "token_limit"}
+                )
                 and self._retry_world_plan()
             ):
                 return

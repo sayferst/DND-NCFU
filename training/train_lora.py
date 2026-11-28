@@ -407,7 +407,10 @@ def train(config, *, smoke=False, resume=None):
     report = output / "training-manifest.json"
     report.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     if gemma and not smoke and config.get("semantic_eval"):
-        from training.gemma_compare import compare
+        if config.get("dataset_policy") == "gemma-master-v1":
+            from training.evaluate_master import compare_adapter as compare
+        else:
+            from training.gemma_compare import compare
 
         manifest["held_out_generation"] = compare(model, tokenizer, Path(config["dataset"]), output)
         pending = output / "training-manifest.json.tmp"

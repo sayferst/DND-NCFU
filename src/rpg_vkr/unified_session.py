@@ -176,12 +176,24 @@ class UnifiedSession(Session):
         raise ValueError("Подготовка класса растёт автоматически.")
 
     def submit_actor_attempt(
-        self, action, target_id, operation, lethal, reason, model, *, confirmed_intent=False
+        self,
+        action,
+        target_id,
+        operation,
+        lethal,
+        reason,
+        model,
+        *,
+        confirmed_intent=False,
+        aim_version=None,
     ):
         if operation == "attack":
             from rpg_vkr.domain.catalog_actions import bind_attempt
 
             bind_attempt(action, operation, lethal, confirmed=confirmed_intent)
+            args = {"target": target_id, "lethal": lethal}
+            if aim_version is not None:
+                args["aim"] = aim_version
             target = (
                 next((entity for entity in self.catalog.entities if entity.id == target_id), None)
                 if self.catalog
@@ -197,12 +209,7 @@ class UnifiedSession(Session):
                 self.perform_gameplay(
                     "encounter", {"enemies": [target_id], "allies": []}, self._request_token()
                 )
-            return self.perform_gameplay(
-                "attack",
-                {"target": target_id, "lethal": lethal},
-                self._request_token(),
-                action=action,
-            )
+            return self.perform_gameplay("attack", args, self._request_token(), action=action)
         return super().submit_actor_attempt(
             action, target_id, operation, lethal, reason, model, confirmed_intent=confirmed_intent
         )
@@ -316,6 +323,20 @@ def instrument():
             def called(self, *args, **kwargs):
                 if self._depth:
                     return method(self, *args, **kwargs)
+                if (
+                    name == "submit_actor_attempt"
+                    and not getattr(self, "_replaying", False)
+                    and self.gameplay.get("owner_rules_policy") == 1
+                ):
+                    from rpg_vkr.domain.aimed_attacks import declared_aim
+
+                    aim = declared_aim(
+                        kwargs.get("action", args[0] if args else ""),
+                        kwargs.get("operation", args[2] if len(args) > 2 else ""),
+                        kwargs.get("lethal", args[3] if len(args) > 3 else False),
+                    )
+                    if aim:
+                        kwargs["aim_version"] = aim
                 encoded = (
                     {"world_seed": args[0].to_dict()}
                     if name == "start_world"
@@ -375,6 +396,7 @@ def restore(data):
     origin["character"] = Character.from_dict(origin["character"])
     origin["campaign"] = Campaign.from_dict(origin["campaign"])
     session = UnifiedSession.create(**origin)
+    session._replaying = True
     for op in meta["operations"]:
         if op.get("method") not in METHODS | {"start_world"}:
             raise ValueError("Неизвестная операция.")
@@ -382,6 +404,7 @@ def restore(data):
             session.start_world(WorldSeed.from_dict(op["world_seed"]))
         else:
             getattr(session, op["method"])(*decode(op["args"]), **decode(op["kwargs"]))
+    session._replaying = False
     if canonical(session.to_dict()) != canonical(data):
         raise ValueError("Состояние не совпало с подтверждённым повтором.")
     return session

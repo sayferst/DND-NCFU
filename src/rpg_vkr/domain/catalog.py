@@ -103,7 +103,7 @@ class Definition:
                 type(self.properties[key]) is not int or self.properties[key] < 0
             ):
                 raise ValueError("Неверное свойство: " + key)
-        for key in ("container", "portable", "open", "locked", "leakproof"):
+        for key in ("container", "portable", "open", "locked", "leakproof", "protects_neck"):
             if key in self.properties and type(self.properties[key]) is not bool:
                 raise ValueError("Неверное логическое свойство: " + key)
         if "magic_storage" in self.properties:
@@ -554,10 +554,25 @@ def require_container_access(thing, properties, turn):
         raise ValueError("Магическое хранилище доступно только владельцу.")
 
 
+def unresisting_actors(catalog, scene):
+    if not catalog:
+        return ()
+    visible = {a.id for a in scene.actor_refs if a.present_at(scene.current)}
+    return tuple(
+        sorted(
+            e.id
+            for e in catalog.entities
+            if e.id in visible and (e.state or {}).get("life") in ("dead", "unconscious")
+        )
+    )
+
+
 def validate_plan_properties(catalog, world, plan, *, turn_index, aliases=None):
     """Apply represented physical properties to any registered type, irrespective of its name."""
     from rpg_vkr.domain.interactions import apply_plan
 
+    if set(plan.unresisting) - set(unresisting_actors(catalog, world)):
+        raise ValueError("Состояние NPC больше не позволяет забрать вещь без сопротивления.")
     aliases = dict(aliases or {})
     aliases.update({f"split_{turn_index}_{j}": step.target for j, step in enumerate(plan.steps)})
     properties = item_properties(catalog, world, aliases)

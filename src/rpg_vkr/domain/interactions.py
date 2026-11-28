@@ -412,8 +412,15 @@ class WorldPlan:
     places: tuple[Place, ...] = ()
     split_route: RouteSplit | None = None
     positions: tuple[Position, ...] = ()
+    unresisting: tuple[str, ...] = ()
 
     def __post_init__(self):
+        if any(not isinstance(actor, str) for actor in self.unresisting) or (
+            tuple(sorted(set(self.unresisting))) != self.unresisting
+        ):
+            raise ValueError("Неверный список NPC без возможности сопротивляться.")
+        for actor in self.unresisting:
+            identifier(actor)
         if len(self.steps) > 6 or len(self.places) > 2:
             raise ValueError("Разделите длинную цепочку действий на несколько сообщений.")
         if self.places and not self.steps:
@@ -435,6 +442,8 @@ class WorldPlan:
             data.pop("split_route")
         if not self.positions:
             data.pop("positions")
+        if not self.unresisting:
+            data.pop("unresisting")
         return data
 
     def prefix(self, count):
@@ -445,23 +454,27 @@ class WorldPlan:
             tuple(p for p in self.places if p.id in visited),
             self.split_route if self.split_route and self.split_route.place in visited else None,
             tuple(p for p in self.positions if p.place in visited),
+            self.unresisting,
         )
 
     @classmethod
     def from_dict(cls, data):
         required = {"steps", "places"}
-        optional = {"split_route", "positions"}
+        optional = {"split_route", "positions", "unresisting"}
         if not isinstance(data, dict) or not required <= data.keys() <= required | optional:
             raise ValueError("Неверный план действий мира.")
         if not isinstance(data["steps"], (tuple, list)) or not isinstance(
             data["places"], (tuple, list)
         ):
             raise ValueError("Неверный список действий.")
+        if not isinstance(data.get("unresisting", ()), (tuple, list)):
+            raise ValueError("Неверный список NPC без возможности сопротивляться.")
         return cls(
             tuple(Step(**s) for s in data["steps"]),
             tuple(Place(**p) for p in data["places"]),
             RouteSplit(**data["split_route"]) if "split_route" in data else None,
             tuple(Position(**p) for p in data.get("positions", ())),
+            tuple(data.get("unresisting", ())),
         )
 
 
@@ -575,6 +588,7 @@ def apply_plan(before, plan, *, check_succeeded=True, turn_index=1):
     witnesses, messages, risky = set(), [], False
     stopped_state = stopped_messages = stopped_witnesses = None
     stopped_index = None
+    witnesses_in_world = tuple(a for a in state.actor_refs if a.id not in plan.unresisting)
     for index, step in enumerate(plan.steps):
         current_things = {t.id: t for t in state.things}
         if step.op == "survey":
@@ -629,18 +643,18 @@ def apply_plan(before, plan, *, check_succeeded=True, turn_index=1):
             if item.holder == "hero":
                 messages.append(item.name + " уже при вас.")
                 continue
-            guarded = any(a.id == held for a in state.actor_refs) or any(
+            guarded = any(a.id == held for a in witnesses_in_world) or any(
                 a.id in {item.owner, "guard"} and a.present_at(state.current)
-                for a in state.actor_refs
+                for a in witnesses_in_world
             )
             if held != "hero" and item.owner and item.owner != "hero" and guarded:
                 if not risky:
                     stopped_state, stopped_messages, stopped_index = state, tuple(messages), index
                     stopped_witnesses = tuple(
-                        a.id for a in state.actor_refs if a.present_at(state.current)
+                        a.id for a in witnesses_in_world if a.present_at(state.current)
                     )
                 risky = True
-                witnesses.update(a.id for a in state.actor_refs if a.present_at(state.current))
+                witnesses.update(a.id for a in witnesses_in_world if a.present_at(state.current))
             destination = "hero"
         else:
             if held != "hero":

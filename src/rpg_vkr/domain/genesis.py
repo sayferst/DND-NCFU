@@ -75,10 +75,24 @@ RULES = {
         "Первая сцена происходит в start. Напиши вступление на русском и создай хотя бы одного "
         "NPC через resident. Добавь только нужные для первой сцены видимые объекты. "
         "Укажи workplace из подтверждённых мест, если NPC работает вне стартовой сцены. "
+        "Если NPC действительно носит шлем с защитой шеи, укажи его название в neck_helmet. "
         "У объекта можно указать mass_g и volume_ml целыми числами. Пропусти неизвестные значения. "
         "Сведения из private_plot скрыты от героя. Действия героя решает игрок."
     ),
 }
+
+
+def record(required, optional=None):
+    return {
+        "type": "object",
+        "properties": required | (optional or {}),
+        "required": list(required),
+        "additionalProperties": False,
+    }
+
+
+def array(entries, minimum, maximum):
+    return {"type": "array", "items": entries, "minItems": minimum, "maxItems": maximum}
 
 
 def output_schema(step, prior):
@@ -101,17 +115,6 @@ def output_schema(step, prior):
         if step == 8
         else identifier_schema
     )
-
-    def record(required, optional=None):
-        return {
-            "type": "object",
-            "properties": required | (optional or {}),
-            "required": list(required),
-            "additionalProperties": False,
-        }
-
-    def array(entries, minimum, maximum):
-        return {"type": "array", "items": entries, "minItems": minimum, "maxItems": maximum}
 
     geography_fields = {
         "center": record({"name": text, "description": text}),
@@ -169,7 +172,7 @@ def output_schema(step, prior):
                 "opening": text,
                 "resident": record(
                     {"name": text, "appearance": text, "goal": text, "occupation": text},
-                    {"workplace": workplaces},
+                    {"workplace": workplaces, "neck_helmet": text},
                 ),
                 "objects": array(
                     record(
@@ -452,7 +455,7 @@ def assemble_seed(session, prior, last):
     items(scene["entities"], 0, 60)
     if "resident" in scene:
         resident = scene["resident"]
-        fields(resident, "name appearance goal occupation", optional="workplace")
+        fields(resident, "name appearance goal occupation", optional="workplace neck_helmet")
         workplace = resident.get("workplace", region["start"])
         reference(workplace, eligible_workplaces(region))
         reserved = {
@@ -461,7 +464,10 @@ def assemble_seed(session, prior, last):
             if isinstance(row, dict) and isinstance(row.get("id"), str)
         }
         number = 1
-        while f"local_resident_{number}" in reserved or f"local_resident_type_{number}" in reserved:
+        prefixes = ("local_resident", "local_resident_type")
+        if "neck_helmet" in resident:
+            prefixes += ("local_helmet", "local_helmet_type")
+        while any(f"{prefix}_{number}" in reserved for prefix in prefixes):
             number += 1
         type_id = f"local_resident_type_{number}"
         definition = {
@@ -489,6 +495,27 @@ def assemble_seed(session, prior, last):
             "definitions": [*scene["definitions"], definition],
             "entities": [*scene["entities"], actor],
         }
+        if "neck_helmet" in resident:
+            helmet_id = f"local_helmet_{number}"
+            helmet_type = f"local_helmet_type_{number}"
+            actor["state"]["neck_guard"] = helmet_id
+            scene["definitions"].append(
+                {
+                    "id": helmet_type,
+                    "name": plain(resident["neck_helmet"], 80),
+                    "kind": "item",
+                    "categories": ["armour"],
+                    "properties": {"portable": True, "protects_neck": True},
+                }
+            )
+            scene["entities"].append(
+                {
+                    "id": helmet_id,
+                    "definition_id": helmet_type,
+                    "parent_id": actor["id"],
+                    "owner_id": actor["id"],
+                }
+            )
     seed = build_world(
         scene
         | {key: region[key] for key in ("start", "places", "routes", "positions") if key in region}

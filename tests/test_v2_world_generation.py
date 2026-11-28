@@ -8,6 +8,7 @@ from test_local_narrator import wait_for
 from test_v2_account_access import PASSWORD, running
 
 from rpg_vkr.domain.genesis import profile
+from rpg_vkr.narrative.master import local_economy
 from rpg_vkr.narrative.ollama import OllamaClient
 from rpg_vkr.storage.slots import SaveSlots
 from rpg_vkr.ui.adventure_panel import accept_world, begin_world
@@ -97,6 +98,7 @@ def test_v2_resume_after_interruption_preserves_world_and_dice(qt_app, tmp_path,
             "goal": "Сохранить переправу",
             "occupation": "Перевозчик",
             "workplace": "path",
+            "neck_helmet": "Шлем с высоким воротом",
         },
         "objects": [{"name": "Фонарь", "description": "Медный", "purpose": "Освещение"}],
     }
@@ -163,6 +165,13 @@ def test_v2_resume_after_interruption_preserves_world_and_dice(qt_app, tmp_path,
             assert loaded.chronicle.seed.canon["stages"][4] == responses[6]
             assert loaded.interactive_world.spatial.routes[0].id == "shore"
             assert any(t.name == "Фонарь" for t in loaded.interactive_world.things)
+            assert any(t.name == "Шлем с высоким воротом" for t in loaded.interactive_world.things)
+            resident = next(e for e in loaded.catalog.entities if e.id == "local_resident_1")
+            helmet = next(
+                e for e in loaded.catalog.entities if e.id == resident.state["neck_guard"]
+            )
+            assert helmet.owner_id == resident.id == helmet.parent_id
+            assert local_economy(loaded) == responses[5]["economy"][0]
             assert loaded.interactive_world.spatial.timed_travel is True
             assert "world_canon" in repository.recall(loaded, "", private=True)
             assert "world_canon" not in repository.recall(loaded, "")

@@ -467,6 +467,7 @@ def cancel_narration(window):
 def failed(window, message):
     from rpg_vkr.domain.interactions import covert_intention, requests_physical_change
     from rpg_vkr.narrative.actions import explicit_attack
+    from rpg_vkr.narrative.catalog_protocol import explicit_creation
 
     if getattr(window, "_generating_session", None) is window._session:
         from rpg_vkr.ui.adventure_panel import generation_failed
@@ -495,6 +496,7 @@ def failed(window, message):
             )
         )
         and failure.get("code") not in {"network", "access_or_budget", "request_budget"}
+        and not explicit_creation(window._chat_text)
         and not (
             window.ollama.lmstudio_endpoint
             and (
@@ -593,6 +595,7 @@ def retry_narration(window):
 
 
 def request_narration(window):
+    from rpg_vkr.narrative.story import recovered_accessory_result
     from rpg_vkr.ui.v2_accounts import active
 
     if not active(window):
@@ -624,6 +627,19 @@ def request_narration(window):
         state = window._session.combat.actor(CHAT_TARGETS[turn.intent])
         if state.hp > 0 and state.disposition != "hostile" and turn.actor_id == state.id:
             actor = ACTORS[state.id][0]
+    campaign = campaign_context(
+        window._session,
+        turn.meaning.target if turn and turn.meaning else actor,
+        query=turn.action if turn else "",
+    )
+    if turn and turn.interaction and (reply := recovered_accessory_result(campaign)):
+        accept_narration(
+            window,
+            Narration(
+                len(window._session.turns), "engine", reply, window._narrator_frame.fingerprint
+            ),
+        )
+        return
     window.ollama.narrate(
         window._narrator_frame,
         window.local_model.currentText(),
@@ -643,11 +659,7 @@ def request_narration(window):
         clarify=bool(turn and turn.intent == "уточнить намерение"),
         dialogue=dialogue_context(window._session),
         plain=window.director_mode.isChecked(),
-        campaign=campaign_context(
-            window._session,
-            turn.meaning.target if turn and turn.meaning else actor,
-            query=turn.action if turn else "",
-        ),
+        campaign=campaign,
     )
 
 
@@ -780,7 +792,7 @@ def resolve_explicit_turn(window, text):
         attempt = {
             "operation": "attack",
             "target_id": matches[0],
-            "lethal": bool(re.search(r"уби|убь|доб|отруб|зареж", action)),
+            "lethal": bool(re.search(r"уби|убь|доб|отруб|\bсруб|зареж", action)),
             "reason": "Атака, заявленная игроком.",
         }
         accept_world_plan(window, (WorldPlan(()), "none", (), (), "", [], attempt, [], None, {}))
@@ -1207,7 +1219,10 @@ def catalog_context(window, text):
         state["objects"] = sorted(state["objects"], key=lambda o: not o["available_here"])[:40]
         state["actors_here"] = state["actors_here"][:20]
     state["recent_actions"] = [t.action[:300] for t in window._session.turns[-4:]]
-    state["conversation_memory"] = campaign_context(window._session).get("actors", [])
+    campaign = campaign_context(window._session)
+    if campaign["local_economy"]:
+        state["local_economy"] = campaign["local_economy"]
+    state["conversation_memory"] = campaign.get("actors", [])
     recent_turns = window._session.turns[-30:]
     for actor in state["conversation_memory"]:
         actor["recent_player_address"] = [
@@ -1223,6 +1238,8 @@ def catalog_context(window, text):
 
 
 def accept_world_plan(window, result):
+    from dataclasses import replace
+
     from rpg_vkr.domain.interactions import (
         PlanConfirmationRequired,
         apply_plan,
@@ -1246,6 +1263,7 @@ def accept_world_plan(window, result):
         Registration,
         register,
         seed_catalog,
+        unresisting_actors,
         validate_plan_properties,
     )
 
@@ -1581,6 +1599,9 @@ def accept_world_plan(window, result):
 
         if needed(state, plan, catalog, window._session.catalog_aliases):
             state = activate(state, window._session.world, catalog, window._session.catalog_aliases)
+        if window._session.gameplay and window._session.gameplay.get("owner_rules_policy") == 1:
+            if any(step.op == "take" for step in plan.steps):
+                plan = replace(plan, unresisting=unresisting_actors(catalog, state))
         if catalog or physical(state):
             validate_plan_properties(
                 catalog or seed_catalog(),

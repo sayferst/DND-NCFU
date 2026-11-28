@@ -184,6 +184,14 @@ def render_context(context):
             "Отобранная память кампании (источники и слухи сохраняют свой статус): "
             + json.dumps(context["persistent_memory"], ensure_ascii=False)
         )
+    if context.get("local_economy"):
+        economy = context["local_economy"]
+        lines.append(
+            f"Хозяйство региона. Кто живёт: {economy['inhabitants']}. "
+            f"Чем живут: {economy['livelihood']}. Ресурсы региона: "
+            + ", ".join(economy["resources"])
+            + ". Товар в наличии, актуальную цену и оплаченные сделки подтверждает движок."
+        )
     if context.get("proposed_memories"):
         lines.append(
             "Новые сведения для этого ответа (без числовых изменений мира): "
@@ -260,6 +268,14 @@ def render_context(context):
             "Подтверждённое действие: " + outcome["command"] + "; цель: " + outcome["target"]
         )
         lines.append("Его проверенный итог: " + outcome["summary"])
+        if outcome.get("aim_outcome"):
+            from rpg_vkr.domain.aimed_attacks import OUTCOMES
+
+            lines.append(
+                "Причина и исход прицельной попытки установлены движком. "
+                + OUTCOMES[outcome["aim_outcome"]]
+                + " Сохрани причину и направление удара."
+            )
         if not outcome.get("death"):
             lines.append(
                 "Гибель этой цели не подтверждена. Если цель без сознания, опиши это состояние. "

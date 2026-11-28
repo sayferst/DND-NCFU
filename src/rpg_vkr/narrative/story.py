@@ -85,6 +85,7 @@ def story_context(
         "resource_balances": (campaign or {}).get("resource_balances", {}),
         "d20_skills": (campaign or {}).get("d20_skills"),
         "persistent_memory": (campaign or {}).get("persistent_memory", {}),
+        "local_economy": (campaign or {}).get("local_economy"),
         "proposed_memories": (campaign or {}).get("proposed_memories", []),
         "player_message": text,
         "current_scene": facts,
@@ -314,6 +315,23 @@ def story_proposal(data, frame, player_text, *, context=None, previous=()):
     return Proposal("", target, text, facts)
 
 
+def recovered_accessory_result(context):
+    steps = (context.get("receipt") or {}).get("steps", ())
+    take = next(
+        (
+            step
+            for step in steps
+            if step["operation"] == "take" and step.get("target", "").startswith("story_item_")
+        ),
+        None,
+    )
+    if take and take["status"] == "completed":
+        if any(step["operation"] == "look" and step["status"] == "completed" for step in steps):
+            return "Теперь украшение у вас. При осмотре не открывается никаких новых подробностей."
+        return "Теперь украшение у вас."
+    return ""
+
+
 def checked_result_fallback(context):
     steps = {
         step["operation"]: step["status"]
@@ -328,6 +346,10 @@ def checked_result_fallback(context):
     if not attacks:
         return ""
     attack = attacks[-1]
+    if attack.get("aim_outcome"):
+        from rpg_vkr.domain.aimed_attacks import OUTCOMES
+
+        return OUTCOMES[attack["aim_outcome"]]
     if not attack["hit"]:
         return "Удар проходит мимо."
     if attack.get("death"):
