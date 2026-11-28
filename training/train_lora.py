@@ -83,6 +83,7 @@ def preflight(config):
 
     try:
         validate_local(config)
+        initial_adapter(config)
     except (ValueError, OSError, KeyError) as error:
         return "BLOCKED_MODEL: " + type(error).__name__
     try:
@@ -106,6 +107,28 @@ def preflight(config):
 
 def run_signature(config):
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
+def initial_adapter(config):
+    path = config.get("initial_adapter")
+    if not path:
+        return None
+    if config.get("model_family") != "gemma4_unified":
+        raise ValueError("Initial adapters are supported only by the Gemma profile")
+    source = Path(path).resolve()
+    if source == Path(config["output"]).resolve():
+        raise ValueError("The output must be separate from the initial adapter")
+    manifest = json.loads((source / "training-manifest.json").read_text(encoding="utf-8"))
+    if manifest["smoke"] or manifest["model_revision"] != config["revision"]:
+        raise ValueError("Initial adapter must come from a completed run of the same revision")
+    if manifest["config"]["model_sha256"] != config["model_sha256"]:
+        raise ValueError("Initial adapter belongs to different base weights")
+    if (
+        hashlib.sha256((source / "adapter_model.safetensors").read_bytes()).hexdigest()
+        != (manifest["adapter_sha256"])
+    ):
+        raise ValueError("Initial adapter checksum differs")
+    return source
 
 
 def gemma_checkpoint_files(checkpoint):
@@ -164,7 +187,7 @@ def train(config, *, smoke=False, resume=None):
     if status != "READY":
         raise ValueError(status)
     import torch
-    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+    from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
     from transformers import (
         AutoModelForCausalLM,
         AutoTokenizer,
@@ -177,6 +200,7 @@ def train(config, *, smoke=False, resume=None):
     from training.model_profiles import validate_lora_modules
 
     output = Path(config["output"])
+    source_adapter = initial_adapter(config)
     if resume:
         resume = validate_resume(config, resume, smoke=smoke)
     elif output.exists():
@@ -239,16 +263,19 @@ def train(config, *, smoke=False, resume=None):
         )
         text_config = model.config.get_text_config() if gemma else model.config
         text_config.use_cache = False
-    model = get_peft_model(
-        model,
-        LoraConfig(
-            r=config["lora_r"],
-            lora_alpha=config["lora_alpha"],
-            lora_dropout=config["lora_dropout"],
-            target_modules=target_modules,
-            task_type="CAUSAL_LM",
-        ),
-    )
+    if source_adapter is not None:
+        model = PeftModel.from_pretrained(model, source_adapter, is_trainable=True)
+    else:
+        model = get_peft_model(
+            model,
+            LoraConfig(
+                r=config["lora_r"],
+                lora_alpha=config["lora_alpha"],
+                lora_dropout=config["lora_dropout"],
+                target_modules=target_modules,
+                task_type="CAUSAL_LM",
+            ),
+        )
     checkpoint_steps = 1 if smoke else config.get("save_steps", 25)
     args = TrainingArguments(
         output_dir=str(output),
@@ -324,7 +351,7 @@ def train(config, *, smoke=False, resume=None):
     result = trainer.train(resume_from_checkpoint=resume)
     validate_losses(result.metrics)
     held_out = {}
-    if gemma and not smoke:
+    if gemma and not smoke and config.get("evaluate_holdout", True):
         for split in ("test", "ood"):
             with model.disable_adapter():
                 base = trainer.evaluate(
