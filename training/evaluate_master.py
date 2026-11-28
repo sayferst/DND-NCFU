@@ -57,7 +57,9 @@ def compare_adapter(model, tokenizer, dataset, output):
 
     manifest, parts = verify(dataset)
     scores = {split: {name: Counter() for name in ("base", "adapter")} for split in ("test", "ood")}
+    model.gradient_checkpointing_disable()
     model.eval()
+    torch.cuda.empty_cache()
     with (output / "master-paired-generations.jsonl").open("x", encoding="utf-8") as stream:
         for split, results in scores.items():
             for row in parts[split]:
@@ -82,7 +84,7 @@ def compare_adapter(model, tokenizer, dataset, output):
                     with model.disable_adapter() if mode == "base" else nullcontext():
                         with torch.inference_mode():
                             generated = model.generate(
-                                **inputs, max_new_tokens=limit, do_sample=False
+                                **inputs, max_new_tokens=limit, do_sample=False, use_cache=True
                             )
                     tokens = generated[0, prompt_length:]
                     reply = tokenizer.decode(tokens, skip_special_tokens=True).strip()
