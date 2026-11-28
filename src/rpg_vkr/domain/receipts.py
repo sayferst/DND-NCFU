@@ -21,12 +21,12 @@ def legacy_spatial_fields(pairs):
 def receipt(session):
     if not session.turns:
         return None
+    index = len(session.turns)
     turn = session.turns[-1]
     if turn.gameplay and turn.gameplay.get("receipt"):
         from copy import deepcopy
 
         return deepcopy(turn.gameplay["receipt"])
-    index = len(session.turns)
     raw = json.dumps(
         asdict(turn, dict_factory=legacy_spatial_fields), ensure_ascii=False, sort_keys=True
     )
@@ -62,6 +62,30 @@ def receipt(session):
                 "status": "completed" if succeeded else "failed",
             }
         )
+    if turn.gameplay and turn.gameplay["command"] in {"unlock", "sneak", "follow"}:
+        command = turn.gameplay["command"]
+        attempt = next(
+            (
+                event
+                for event in turn.gameplay["result"]["battle_events"]
+                if event["kind"] == command
+            ),
+            None,
+        )
+        steps = [
+            {
+                "operation": command,
+                "target": turn.gameplay["args"].get("target")
+                or turn.gameplay["args"]["destination"],
+                "status": "completed"
+                if attempt and attempt["succeeded"]
+                else "failed"
+                if attempt
+                else "not_executed",
+            }
+        ]
+    if turn.gameplay and turn.gameplay["command"] == "end_hero_story":
+        steps = [{"operation": "end_hero_story", "target": "hero", "status": "completed"}]
     value = {
         "id": id,
         "turn": index,

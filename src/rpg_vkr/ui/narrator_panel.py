@@ -465,6 +465,8 @@ def cancel_narration(window):
 
 
 def failed(window, message):
+    from rpg_vkr.domain.interactions import covert_intention, requests_physical_change
+
     if getattr(window, "_generating_session", None) is window._session:
         from rpg_vkr.ui.adventure_panel import generation_failed
 
@@ -492,6 +494,10 @@ def failed(window, message):
             )
         )
         and failure.get("code") not in {"network", "access_or_budget", "request_budget"}
+        and not (
+            window.ollama.lmstudio_endpoint
+            and (covert_intention(window._chat_text) or requests_physical_change(window._chat_text))
+        )
         and not getattr(window, "_recovering_plan", False)
     ):
         window._recovering_plan = True
@@ -660,11 +666,17 @@ def request_chat(window, text):
     window._chat_text = text
     window._narrating_session = window._session
     window._narrating_index = len(window._session.turns)
+    if end_hero_story(window, text):
+        return True
     window.action_input.clear()
     window.narrator_status.setText("ИИ понимает ваше сообщение. Мир пока не изменён.")
     window.statusBar().showMessage("ИИ понимает сообщение…")
     if world_agent_enabled(window):
         window._catalog_reads = 0
+        if window.ai_provider.currentData() == "lmstudio":
+            if reply := local_known_reply(window._session, text):
+                accept_inline_reply(window, text, reply)
+                return True
         window.ollama.plan_world(
             build_frame(window._session),
             window.local_model.currentText(),
@@ -719,6 +731,84 @@ def request_chat(window, text):
         conversation={"interlocutor_id": last_interlocutor(window._session)},
     )
     return True
+
+
+def end_hero_story(window, text):
+    import re
+
+    if not (window._session.gameplay or {}).get("owner_rules_policy") or not re.fullmatch(
+        r"\s*(?:мой (?:герой|персонаж) сам решает погибнуть|"
+        r"мой (?:герой|персонаж) погибает за кадром|"
+        r"завершаю историю (?:своего героя|своего персонажа) гибелью за кадром)[.!]?\s*",
+        text,
+        re.I,
+    ):
+        return False
+    try:
+        window._session.preview_gameplay("end_hero_story", {})
+    except ValueError as error:
+        failed(window, str(error))
+        return True
+    if not window._confirm("Завершить историю этого игрового героя? Гибель останется за кадром."):
+        cancel_narration(window)
+        return True
+    cancel_narration(window)
+    from rpg_vkr.ui.v2_accounts import active
+
+    if not active(window):
+        return True
+    window._session.perform_gameplay(
+        "end_hero_story", {}, window._session._request_token(), action=text
+    )
+    window.action_input.remember(text)
+    window.action_input.clear()
+    window._dirty = True
+    window._refresh_character()
+    window._render_journal()
+    request_narration(window)
+    return True
+
+
+def local_known_reply(session, text):
+    import re
+
+    from rpg_vkr.narrative.turn_brief import mentioned_actors
+
+    scene = session.interaction_state()
+    if re.fullmatch(
+        r"\s*куда\s+(?:я\s+)?(?:(?:могу|можно)\s+)?(?:пройти|пойти|уйти)\s+отсюда\s*\?",
+        text,
+        re.I,
+    ):
+        destinations = [f"«{scene.place(key).name}»" for key in scene.neighbors()]
+        if destinations:
+            return "Отсюда известны пути к следующим местам. " + ", ".join(destinations) + "."
+        return "Отсюда пока не известно ни одного пути."
+    address, comma, _ = text.partition(",")
+    if comma and len(address.split()) <= 3:
+        named = mentioned_actors(address, [{"id": a.id, "name": a.name} for a in scene.actor_refs])
+        if len(named) == 1:
+            if not session.actor_is_here(named[0]):
+                return "Вы обращаетесь к тому, кого здесь сейчас нет. Ответа не слышно."
+            if re.search(r"вы меня (?:ещ[её] )?помните\s*\?", text, re.I) and any(
+                turn.actor_id == named[0] for turn in session.turns[-30:]
+            ):
+                return "— Помню. Мы уже говорили с вами."
+    if "?" not in text:
+        return ""
+    known_objects = {
+        turn.gameplay["args"].get("target")
+        for turn in session.turns
+        if turn.gameplay and turn.gameplay["command"] == "unlock"
+    }
+    distant = [
+        {"id": thing.id, "name": thing.name}
+        for thing in scene.things
+        if thing.id in known_objects and not scene.here(thing)
+    ]
+    if mentioned_actors(text, distant):
+        return "Отсюда этого предмета не видно. Его нынешнее состояние пока неизвестно."
+    return ""
 
 
 def continue_story(window, text):
@@ -975,6 +1065,11 @@ def catalog_context(window, text):
         state["actors_here"] = state["actors_here"][:20]
     state["recent_actions"] = [t.action[:300] for t in window._session.turns[-4:]]
     state["conversation_memory"] = campaign_context(window._session).get("actors", [])
+    recent_turns = window._session.turns[-30:]
+    for actor in state["conversation_memory"]:
+        actor["recent_player_address"] = [
+            turn.action[:220] for turn in recent_turns if turn.actor_id == actor["id"]
+        ][-3:]
     index = CatalogIndex(window._session)
     try:
         state["catalog_records"] = index.relevant(text)
@@ -989,6 +1084,7 @@ def accept_world_plan(window, result):
         PlanConfirmationRequired,
         apply_plan,
         bind_plan,
+        covert_intention,
         requests_physical_change,
     )
 
@@ -1016,6 +1112,16 @@ def accept_world_plan(window, result):
     window._story_obstacle = hints.get("obstacle") or ""
     window._pending_memories = memories
     text = window._chat_text
+    covert = covert_intention(text)
+    if (
+        covert
+        and covert != "steal"
+        and getattr(window._session, "is_unified", False)
+        and not queries
+    ):
+        if hints.get("gameplay", {}).get("command") != covert:
+            failed(window, "Попытка ожидает проверяемого плана. Ход и состояние сохранены.")
+            return
     if hints.get("library_requests"):
         from rpg_vkr.domain.interactions import nonexecuting
         from rpg_vkr.world_library.requests import prepare
@@ -1299,6 +1405,9 @@ def accept_world_plan(window, result):
             )
         except (ValueError, TypeError, KeyError) as error:
             failed(window, "Память не принята: " + str(error))
+            return
+        if window.ollama.lmstudio_endpoint and requests_physical_change(text):
+            failed(window, "Уточните цель попытки. Движок ещё не выполнил это действие.")
             return
         if hints.get("reply"):
             accept_inline_reply(window, text, hints["reply"])

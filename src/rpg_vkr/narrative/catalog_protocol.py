@@ -19,6 +19,57 @@ OWNER_PARAMETERS = {
 }
 
 
+def resolve_action_reference(state, command, text):
+    """Resolve a unique reference in a single explicit attempt against the public scene."""
+    import re
+
+    if re.search(
+        r"\b(?:потом|затем|после этого|если)\b|\bи\s+\w+(?:аю|яю|ую|юсь|ть)\b", text, re.I
+    ):
+        return None
+    if command == "unlock":
+        candidates = [
+            item for item in state["objects"] if item["available_here"] and item["container"]
+        ]
+    elif command == "steal":
+        candidates = [
+            item
+            for item in state["objects"]
+            if item["available_here"] and item["owner"] not in {"", "hero"}
+        ]
+    elif command == "follow":
+        candidates = [
+            actor for actor in state["conversation_memory"] if actor["id"] in state["actors_here"]
+        ]
+    else:
+        current = state["current"]
+        origin = state["place"]
+        neighbors = {origin["parent"]} if origin["parent"] else set()
+        neighbors.update(place["id"] for place in state["places"] if place["parent"] == current)
+        neighbors.update(
+            endpoint
+            for route in state.get("routes_here", ())
+            for endpoint in (route["origin"], route["destination"])
+            if endpoint != current
+        )
+        candidates = [place for place in state["places"] if place["id"] in neighbors]
+
+    def words(value):
+        return re.findall(r"[а-яё]+", value.casefold().replace("ё", "е"))
+
+    def stem(word):
+        return re.sub(r"(?<=.{4})(?:ами|ями|ом|ем|ой|ью|а|я|е|у|ю|ы|и|ь)$", "", word)
+
+    tokens = {stem(word) for word in words(text)}
+    matches = [
+        row["id"] for row in candidates if (name := words(row["name"])) and stem(name[-1]) in tokens
+    ]
+    if len(matches) != 1:
+        return None
+    key = "destination" if command in {"travel", "sneak"} else "target"
+    return {"command": command, "args": {key: matches[0]}}
+
+
 def validate_proposal(value, plan, state):
     if (
         not state.get("catalog_actions")
@@ -109,7 +160,17 @@ def planning_context(session, query=""):
             (
                 COMMANDS
                 if s.get("catalog_revision") == 3
-                else COMMANDS - {"flee", "first_aid", "contract", "faction", "construct"}
+                else COMMANDS
+                - {
+                    "flee",
+                    "first_aid",
+                    "contract",
+                    "faction",
+                    "construct",
+                    "unlock",
+                    "sneak",
+                    "follow",
+                }
             )
             - ({"construct"} if scene.spatial is None else set())
             - ({"attempt"} if s.get("free_action_policy") != 1 else set())
@@ -281,6 +342,11 @@ GUIDE = (
     "Неизученные техники требуют research:{entry:ID}; "
     "изготовление manufacture:{recipe:ID,result:ID}. "
     "Для repair укажи item; для gather material и quantity. "
+    "Для попытки взломать замок контейнера предложи unlock с args:{target:ID контейнера}. "
+    "Для скрытного перехода или проникновения предложи sneak с args:{destination:ID места}. "
+    "Для слежки за NPC предложи follow с args:{target:ID NPC}. "
+    "Используй эти команды только когда они в commands. Не заменяй их обычным move, "
+    "общей проверкой, рассказом об уже случившемся или командой открытого нападения. "
     "Не придумывай товары, XP, HP или доступ. "
     'При gameplay: steps:[],places:[],check:"none", остальные действия и reply отсутствуют. '
     "Это только предложение: движок проверит ресурсы и цели и рассчитает квитанцию; "
@@ -319,6 +385,9 @@ def describe_proposal(session, proposal):
         "sell": "Продать",
         "explore": "Исследовать окрестности",
         "travel": "Отправиться",
+        "unlock": "Попытаться открыть замок",
+        "sneak": "Попытаться пройти незаметно",
+        "follow": "Попытаться проследить",
         "flee": "Отступить",
         "first_aid": "Оказать первую помощь",
         "stabilize": "Стабилизировать при0HP",

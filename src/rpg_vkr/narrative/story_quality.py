@@ -5,6 +5,13 @@ from difflib import SequenceMatcher
 
 from rpg_vkr.narrative.failures import NarrativeConflict
 
+ROLL_CALCULATION = re.compile(
+    r"\bd20\s*(?:\(\s*|[:=]\s*)\d+|\b(?:DC|СЛ)\s*[:=]?\s*\d+|"
+    r"(?<!\w)\d+\s*[+−×*/-]\s*\d+\s*=\s*[−-]?\d+\b|"
+    r"\b(?:на\s+кубике\s+выпало|кубик\s*[:=])\s*\d+\b",
+    re.I,
+)
+
 
 def spoken(text):
     matches = re.findall(r"«([^»]+)»|(?:^|\n)\s*—\s*([^\n]+)", text)
@@ -120,8 +127,23 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
     brief, campaign = brief or {}, campaign or {}
     prose, normal = prose_only(text), player_text.casefold().replace("ё", "е")
     issues = []
+    if re.search(r"\b(?:кратко|коротко|в двух предложениях)\b", normal):
+        paragraphs = re.split(r"[.!?]+(?=\s|$)", text)
+        sentences = sum(bool(words(part)) for part in paragraphs)
+        limit = 2 if "в двух предложениях" in normal else 4
+        if sentences > limit or len(words(text)) > 65:
+            issues.append("Игрок просит короткий ответ. Убери повтор и лишние подробности.")
     resolution = campaign.get("resolution") or []
     receipt = campaign.get("receipt") or {}
+    steps = {step["operation"]: step["status"] for step in receipt.get("steps", ())}
+    if "unlock" in steps and re.search(
+        r"\b(?:внутри\s+(?:сундук\w*\s+)?(?:пуст\w*|леж\w*|нет|вид\w*)|"
+        r"на дне\s+(?:вид\w*|леж\w*|сундук\w*)|"
+        r"вы\s+(?:заглядываете|видите)\s+внутрь)\b",
+        prose,
+        re.I,
+    ):
+        issues.append("Взлом замка не подтверждает осмотр содержимого контейнера.")
     if receipt.get("free_attempt"):
         from rpg_vkr.narrative.strategic_critic import inspect
 
@@ -136,6 +158,14 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
             if f["severity"] == "critical"
         )
     interaction = campaign.get("interaction_result", "")
+    witnesses = campaign.get("interaction_witnesses", ())
+    if witnesses and re.search(
+        r"\b(?:никто\s+не\s+замет|не\s+замет\w*\s+(?:пропаж|вас)|"
+        r"не\s+замечая\s+(?:пропаж|вас)|успе\w*\s+незаметно\s+(?:взять|забрать))",
+        prose,
+        re.I,
+    ):
+        issues.append("Квитанция подтверждает свидетелей. Не скрывай их реакцию.")
     if unsupported_numeric_claim(prose) and not numeric_claim_matches_receipt(
         prose, receipt, campaign.get("resource_balances")
     ):
@@ -200,6 +230,13 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
     )
     if invented_speech and " ".join(words(invented_speech[1])) not in " ".join(words(player_text)):
         issues.append("Модель сочинила реплику за игрока.")
+    for quote in re.findall(
+        r"(?mi)^\s*—\s*([^\n]+?)\s*—\s*(?:ваш голос|"
+        r"(?:произносите|спрашиваете|говорите|отвечаете)\s+вы)\b",
+        text,
+    ):
+        if " ".join(words(quote)) not in " ".join(words(player_text)):
+            issues.append("Модель сочинила реплику за игрока.")
     if re.search(r"\bвы\s+(?:произносите|отвечаете|говорите|спрашиваете)\s*[:,—]\s*«", text, re.I):
         quote = spoken(text)
         if " ".join(words(quote)) not in " ".join(words(player_text)):

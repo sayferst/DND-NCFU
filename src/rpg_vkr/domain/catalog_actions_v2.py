@@ -45,6 +45,9 @@ PARAMETERS = {
     "check": ({"task", "dc", "sense"}, {"task", "dc"}),
     "explore": (set(), set()),
     "travel": ({"destination", "route_id"}, {"destination"}),
+    "unlock": ({"target"}, {"target"}),
+    "sneak": ({"destination", "route_id"}, {"destination"}),
+    "follow": ({"target"}, {"target"}),
 }
 
 
@@ -90,6 +93,12 @@ def perform(e, command, args):
     if not required <= set(args) <= allowed:
         raise ValueError("Неверные параметры действия.")
     from rpg_vkr.world_library import source_runtime
+
+    if command in {"unlock", "sneak", "follow"}:
+        from rpg_vkr.domain.covert_actions import perform as covert_action
+
+        covert_action(e, command, args)
+        return
 
     if command == "library_use":
         from rpg_vkr.world_library.utility_rules import perform as utility

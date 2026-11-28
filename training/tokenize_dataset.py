@@ -14,7 +14,11 @@ CONTROL_TOKENS = ("<|im_start|>", "<|im_end|>", "<s>", "</s>")
 
 def load_splits(config):
     root = Path(config["dataset"])
-    if config.get("dataset_policy") == "gemma-engine-pilot-v1":
+    if config.get("dataset_policy") == "gemma-master-v1":
+        from training.master_corpus import verify
+
+        manifest, splits = verify(root)
+    elif config.get("dataset_policy") == "gemma-engine-pilot-v1":
         from training.gemma_examples import verify
 
         manifest, splits = verify(root)
@@ -50,6 +54,10 @@ def load_splits(config):
 
 
 def messages_for(row):
+    if row.get("schema_version") == "gemma-master-v1":
+        from training.master_corpus import messages
+
+        return messages(row)
     if row.get("producer") == "gemma-4-12b-it-qat":
         from training.gemma_examples import messages
 

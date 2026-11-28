@@ -36,8 +36,12 @@ def campaign_context(session, target="", *, query=""):
 
     resolution = []
     from rpg_vkr.domain.catalog_actions import ActorAttempt
+    from rpg_vkr.domain.receipts import receipt
 
-    attempt = session.turns[-1].catalog if session.turns else None
+    action_index = len(session.turns)
+    last = session.turns[-1] if action_index else None
+    committed = receipt(session)
+    attempt = last.catalog if last else None
     if isinstance(attempt, ActorAttempt) and attempt.operation == "attack":
         resolution.append(
             {
@@ -47,11 +51,12 @@ def campaign_context(session, target="", *, query=""):
                 "summary": attempt.summary,
                 "hit": attempt.check.succeeded,
                 "defeated": attempt.entity_after.state["hp"] == 0,
+                "death": attempt.entity_after.state.get("life") == "dead",
                 "rolled": True,
                 "notes": [],
             }
         )
-    for turn in session.turns[-2:] if session.turns and session.turns[-1].combat else ():
+    for turn in session.turns[-2:] if last and last.combat else ():
         if not turn.combat:
             continue
         outcome = turn.combat.outcome
@@ -85,8 +90,6 @@ def campaign_context(session, target="", *, query=""):
                     break
         finally:
             index.close()
-    from rpg_vkr.domain.receipts import receipt
-
     scene = session.interaction_state()
     actors, validation_roster = [], []
     for actor in scene.actor_refs:
@@ -156,8 +159,8 @@ def campaign_context(session, target="", *, query=""):
                 and can_speak(session.catalog, actor["id"])
             },
         }
-    if session.schema_version >= 27 and session.turns and session.turns[-1].gameplay:
-        result = session.turns[-1].gameplay["result"]
+    if session.schema_version >= 27 and last and last.gameplay and not last.interaction:
+        result = last.gameplay["result"]
         if "battle_events" in result:
             names = {a.id: a.name for a in scene.actor_refs}
             encounter = result["state"]["battle"] or result["state"]["last_battle"]
@@ -179,6 +182,9 @@ def campaign_context(session, target="", *, query=""):
             }
             for attack in result["attacks"]:
                 if attack["actor_id"] == "hero":
+                    target = next(
+                        (a for a in session.catalog.entities if a.id == attack["target_id"]), None
+                    )
                     resolution.append(
                         {
                             "target_id": attack["target_id"],
@@ -186,8 +192,9 @@ def campaign_context(session, target="", *, query=""):
                             "command": "атака",
                             "hit": attack["hit"],
                             "defeated": attack["defeated"],
+                            "death": bool(target and (target.state or {}).get("life") == "dead"),
                             "rolled": True,
-                            "summary": session.turns[-1].text,
+                            "summary": present_turn(last).story,
                             "notes": [],
                         }
                     )
@@ -201,7 +208,7 @@ def campaign_context(session, target="", *, query=""):
                             "hit": event["damage"] > 0,
                             "defeated": event.get("hp_after") == 0,
                             "rolled": True,
-                            "summary": session.turns[-1].text,
+                            "summary": present_turn(last).story,
                             "notes": [],
                         }
                     )
@@ -212,7 +219,7 @@ def campaign_context(session, target="", *, query=""):
             "reports": {k: v for k, v in living["observed"].items() if session.actor_is_here(k)},
         }
     if session.schema_version == 31:
-        public_simulation["last_committed_receipt"] = receipt(session)
+        public_simulation["last_committed_receipt"] = committed
         public_simulation["current_resources"] = {
             "hp": session.world.hp,
             "hp_cap": session.world.max_hp,
@@ -268,7 +275,7 @@ def campaign_context(session, target="", *, query=""):
             memory_target = brief.get("target_id", "") if brief["mode"] == "dialogue" else ""
             public_simulation["learning_memory"] = recall(
                 session,
-                query or (session.turns[-1].action if session.turns else ""),
+                query or (last.action if last else ""),
                 npc_id=memory_target,
                 budget=1200,
             )
@@ -283,7 +290,7 @@ def campaign_context(session, target="", *, query=""):
             if d20 is not None
             else None
         ),
-        "receipt": receipt(session),
+        "receipt": committed,
         "resource_balances": {
             "world.gold": session.world.gold,
             "world.hp": session.world.hp,
@@ -312,9 +319,7 @@ def campaign_context(session, target="", *, query=""):
         ][:12],
         "actors": actors,
         "validation_roster": validation_roster,
-        "persistent_memory": session._memory_provider(
-            session.turns[-1].action if session.turns else ""
-        )
+        "persistent_memory": session._memory_provider(last.action if last else "")
         if hasattr(session, "_memory_provider")
         else {},
         "catalog_scene": catalog_scene,
@@ -332,16 +337,22 @@ def campaign_context(session, target="", *, query=""):
         ),
         "hero_description": session.campaign.raw_player_description,
         "world_brief": session.campaign.world_brief,
-        "interaction_result": (
-            session.turns[-1].interaction.summary
-            if session.turns and session.turns[-1].interaction
-            else ""
-        ),
-        "challenge_result": (
-            session.turns[-1].challenge.story()
-            if session.turns and session.turns[-1].challenge
-            else ""
-        ),
+        "interaction_result": (last.interaction.summary if last and last.interaction else ""),
+        "interaction_witnesses": [
+            actor.name
+            for actor in scene.actor_refs
+            if last
+            and last.interaction
+            and actor.id in last.interaction.witnesses
+            and any(
+                entity.id == actor.id
+                and (entity.state or {}).get("last_observed_event", {}).get("turn") == action_index
+                for entity in session.catalog.entities
+            )
+        ]
+        if session.catalog
+        else [],
+        "challenge_result": (last.challenge.story() if last and last.challenge else ""),
         "world_id": session.campaign.world_id,
         "interlocutor_id": target,
         "public_npc_facts": {key: getattr(profile, key) for key in PROFILE_FIELDS}

@@ -100,6 +100,9 @@ def story_context(
         "death_confirmed": (campaign or {}).get("death_confirmed", False) if confirmed else False,
         "challenge_result": (campaign or {}).get("challenge_result", "") if confirmed else "",
         "interaction_result": (campaign or {}).get("interaction_result", "") if confirmed else "",
+        "interaction_witnesses": (campaign or {}).get("interaction_witnesses", ())
+        if confirmed
+        else (),
         "resolution": (campaign or {}).get("resolution", []) if confirmed else [],
         "known_observations": (campaign or {}).get("known_observations", []),
         "living_world": (campaign or {}).get("living_world"),
@@ -225,7 +228,11 @@ def validate_story_text(text, *, confirmed=False, legacy=False):
     if legacy:
         return legacy_story_text(text, confirmed=confirmed)
     from rpg_vkr.narrative.limits import MAX_PROSE
-    from rpg_vkr.narrative.story_quality import prose_only, unsupported_numeric_claim
+    from rpg_vkr.narrative.story_quality import (
+        ROLL_CALCULATION,
+        prose_only,
+        unsupported_numeric_claim,
+    )
 
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_PROSE:
         raise ResponseFormatError("Пустой или слишком большой текст рассказа.")
@@ -235,6 +242,8 @@ def validate_story_text(text, *, confirmed=False, legacy=False):
         raise ResponseFormatError("В ответе посторонний язык; нужен русский текст.")
     if not re.search(r"[А-Яа-яЁё]", text):
         raise ResponseFormatError("В ответе нет русского текста.")
+    if ROLL_CALCULATION.search(text):
+        raise ResponseFormatError("Расчёт броска относится к панели кубика; опиши его исход.")
     if not confirmed and unsupported_numeric_claim(prose_only(text)):
         raise NarrativeConflict("Рассказчик назначил неподтверждённый механический результат.")
 
@@ -313,15 +322,16 @@ def repair_payload(payload, reason):
         + ". Ответь обычным законченным русским текстом, без игровых команд и JSON."
     )
     initial = payload.get("options", {}).get("num_predict", 900)
+    limited = "лимит" in str(reason).casefold() or getattr(reason, "code", "") == "output_truncated"
     result["options"]["num_predict"] = min(
         6000,
         max(
             writing_profile(payload["model"])["repair_predict"],
             initial,
-            int(initial * 1.5) if "лимит" in str(reason).casefold() else initial,
+            int(initial * 1.5) if limited else initial,
         ),
     )
-    if "лимит" in str(reason).casefold():
+    if limited:
         result["messages"][0]["content"] += (
             " Предыдущий текст был обрезан: напиши заново компактный законченный ответ "
             "в доступный бюджет; не продолжай с середины фразы."

@@ -18,7 +18,15 @@ def preflight(config):
     manifest = json.loads((data / "manifest.json").read_text(encoding="utf-8"))
     if config.get("dataset_policy") == "source-gm-research-v1":
         return "BLOCKED_DATA: source research corpus requires complete bilingual and meaning review"
-    if config.get("dataset_policy") == "gemma-engine-pilot-v1":
+    if config.get("dataset_policy") == "gemma-master-v1":
+        from training.master_corpus import STATUS, verify
+
+        try:
+            verify(data)
+        except (ValueError, OSError, KeyError, TypeError):
+            return "BLOCKED_DATA: invalid verified Gemma master corpus"
+        expected_status = STATUS
+    elif config.get("dataset_policy") == "gemma-engine-pilot-v1":
         from training.gemma_examples import verify
 
         try:

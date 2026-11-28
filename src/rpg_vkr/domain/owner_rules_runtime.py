@@ -132,7 +132,28 @@ def save(e, id):
 def perform(e, command, args):
     if not enabled(e):
         return False
-    if command == "food_terms":
+    if command == "end_hero_story":
+        if args or e.state["battle"] or life(e).dead:
+            raise ValueError("Завершение истории героя возможно в спокойной сцене.")
+        before = life(e)
+        after = apply(
+            e,
+            "hero",
+            replace(
+                before, hp=0, dead=True, stable=False, successes=0, failures=0, knocked_out=False
+            ),
+        )
+        e.events.append(
+            {
+                "kind": "owner_life",
+                "actor": "hero",
+                "before": before.public(),
+                "after": after.public(),
+            }
+        )
+        e.text.append("История этого героя завершена. Его гибель произошла за кадром.")
+        e.action_minutes = 0
+    elif command == "food_terms":
         if args:
             raise ValueError("Уточнение условий не принимает скрытые поправки.")
         from rpg_vkr.domain.food_negotiation import disclose_terms

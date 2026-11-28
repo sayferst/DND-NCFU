@@ -526,10 +526,40 @@ def requests_physical_change(text):
         re.search(
             r"\b(?:беру|взять|возьму|забира\w*|заберу|прихва\w*|утащ\w*|краду|украду|"
             r"выбрас\w*|выкид\w*|выкин\w*|выбро\w*|переклад\w*|переда\w*|отда\w*|"
-            r"возвращаю\w*|убег\w*|убеж\w*|ухожу|уйду|пойду|иду|отправл\w*)\b",
+            r"возвращаю\w*|возвращусь|вернусь|убег\w*|убеж\w*|ухожу|уйду|пойду|иду|"
+            r"перехожу|направляюсь|отправл\w*)\b",
             value,
         )
     )
+
+
+def covert_intention(text):
+    """Map explicit attempts to the required operation without choosing the target."""
+    from rpg_vkr.narrative.speech import unquoted
+
+    value = unquoted(text).casefold().replace("ё", "е")
+    choices = (
+        ("steal", r"(?:украсть|украду|краду|ворую|похищаю)\w*", r"\S"),
+        (
+            "unlock",
+            r"(?:взлом|взлам|вскры|отпер|отпира)\w*",
+            r"\b(?:зам(?:ок|к\w*)|сундук\w*|ларец|ларц\w*|шкатул\w*)\b",
+        ),
+        ("follow", r"(?:слежу|следить|слежк|прослеж|прослед|выслед|выслеж)\w*", r"\bза\b"),
+        (
+            "sneak",
+            r"(?:пробира|проник|прокрад|проскольз)\w*",
+            r"\b(?:в|во|на|через|к|ко|за|мимо)\b",
+        ),
+    )
+    for command, root, scope in choices:
+        if (
+            re.search(r"\b" + root, value)
+            and re.search(scope, value)
+            and not nonexecuting(text, root)
+        ):
+            return command
+    return ""
 
 
 def apply_plan(before, plan, *, check_succeeded=True, turn_index=1):

@@ -182,12 +182,26 @@ class UnifiedSession(Session):
             from rpg_vkr.domain.catalog_actions import bind_attempt
 
             bind_attempt(action, operation, lethal, confirmed=confirmed_intent)
-            if not self.in_combat:
+            target = (
+                next((entity for entity in self.catalog.entities if entity.id == target_id), None)
+                if self.catalog
+                else None
+            )
+            target = target or self.legacy_catalog_actor(target_id)
+            downed = (
+                self.gameplay.get("owner_rules_policy")
+                and target
+                and ((target.state or {}).get("hp", 1) == 0)
+            )
+            if not self.in_combat and not downed:
                 self.perform_gameplay(
                     "encounter", {"enemies": [target_id], "allies": []}, self._request_token()
                 )
             return self.perform_gameplay(
-                "attack", {"target": target_id}, self._request_token(), action=action
+                "attack",
+                {"target": target_id, "lethal": lethal},
+                self._request_token(),
+                action=action,
             )
         return super().submit_actor_attempt(
             action, target_id, operation, lethal, reason, model, confirmed_intent=confirmed_intent

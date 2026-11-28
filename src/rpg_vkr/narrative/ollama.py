@@ -652,8 +652,55 @@ class OllamaClient(QObject):
             )
         if state.get("catalog_actions"):
             from rpg_vkr.narrative.catalog_protocol import GUIDE as CATALOG_GUIDE
+            from rpg_vkr.narrative.catalog_protocol import resolve_action_reference
 
             prompt += "\n" + CATALOG_GUIDE
+            from rpg_vkr.domain.interactions import covert_intention, nonexecuting
+
+            covert = covert_intention(text)
+            if covert == "steal":
+                from rpg_vkr.domain.interactions import Step, WorldPlan
+
+                proposal = resolve_action_reference(state, "steal", text)
+                if proposal:
+                    step = Step("take", proposal["args"]["target"])
+                    self.world_plan_ready.emit(
+                        (WorldPlan((step,)), "none", (), (), "", [], None, [], None, {})
+                    )
+                else:
+                    self.failed.emit("Какой доступный предмет вы пытаетесь стащить?")
+                return
+            command = covert
+            if (
+                not command
+                and not nonexecuting(text)
+                and re.match(
+                    r"^\s*(?:я\s+)?(?:возвращаюсь|вернусь|иду|пойду|перехожу|направляюсь)"
+                    r"\b\s+(?:к|ко|в|во|на)\b",
+                    text,
+                    re.I,
+                )
+            ):
+                command = "travel"
+            proposal = (
+                resolve_action_reference(state, command, text)
+                if command in state["catalog_actions"].get("commands", ())
+                else None
+            )
+            if proposal:
+                from rpg_vkr.domain.interactions import WorldPlan
+
+                self.world_plan_ready.emit(
+                    (WorldPlan(()), "none", (), (), "", [], None, [], None, {"gameplay": proposal})
+                )
+                return
+            if covert in state["catalog_actions"].get("commands", ()):
+                self._planning["required_gameplay"] = covert
+                prompt += (
+                    f"\nДля текущей попытки нужен gameplay.command={covert}. "
+                    "Выбери цель по данным сцены. Если выбор неоднозначен, задай короткий вопрос "
+                    "в obstacle. До расчёта движком reply с исходом недопустим."
+                )
         if state.get("gameplay_revision", 0) >= 2 and not state.get("catalog_actions"):
             from rpg_vkr.narrative.gameplay_prompt import GUIDE
 
@@ -666,34 +713,66 @@ class OllamaClient(QObject):
             from rpg_vkr.narrative.gameplay_prompt import FACTION_GUIDE
 
             prompt += FACTION_GUIDE
+        profile = writing_profile(model, text)
+        prompt += (
+            "\nДля reply: "
+            + profile["length"]
+            + ". Ответь ровно на вопрос. Не выдумывай расстояния, новые пути, здания, "
+            "предметы, свидетелей и уже совершённые действия. "
+            "recent_player_address хранит обращения героя, которые этот NPC уже слышал."
+        )
         self.progress.emit("Мастер составляет проверяемый план действий. Мир пока не изменён.")
+        self._planning["payload"] = {
+            "model": model,
+            "stream": False,
+            "options": {
+                "num_predict": max(1800, profile["num_predict"]),
+                "temperature": 0.4,
+            },
+            "messages": [
+                {"role": "system", "content": prompt},
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            "state": state,
+                            "inventory": frame.inventory,
+                            "player_message": text,
+                            "world_brief": world_brief,
+                        },
+                        ensure_ascii=False,
+                    ),
+                },
+            ],
+        }
+        self._start("/api/chat", "world_plan", self._planning["payload"])
+
+    def _retry_world_plan(self):
+        if (
+            not self.lmstudio_endpoint
+            or self._planning.get("retried")
+            or self.request_count >= self.request_limit
+        ):
+            return False
+        self._planning["retried"] = True
+        payload = self._planning["payload"]
+        messages = list(payload["messages"])
+        messages[0] = {
+            **messages[0],
+            "content": messages[0]["content"]
+            + "\nИсправление формата: выведи один JSON-объект. Без текста вокруг, "
+            "блоков Markdown или второго объекта. Мир ещё не изменялся.",
+        }
         self._start(
             "/api/chat",
             "world_plan",
             {
-                "model": model,
-                "stream": False,
-                "options": {
-                    "num_predict": max(1800, writing_profile(model, text)["num_predict"]),
-                    "temperature": 0.4,
-                },
-                "messages": [
-                    {"role": "system", "content": prompt},
-                    {
-                        "role": "user",
-                        "content": json.dumps(
-                            {
-                                "state": state,
-                                "inventory": frame.inventory,
-                                "player_message": text,
-                                "world_brief": world_brief,
-                            },
-                            ensure_ascii=False,
-                        ),
-                    },
-                ],
+                **payload,
+                "messages": messages,
+                "options": {**payload["options"], "temperature": 0.1},
             },
         )
+        return True
 
     def suggest_challenge(self, frame, model, text):
         from rpg_vkr.domain.challenge import CHALLENGES
@@ -1145,9 +1224,13 @@ class OllamaClient(QObject):
                     if kind in {"story_result", "director", "narration"}
                     else "intent"
                 )
-                output_limit = (
-                    options["num_predict"] if request_limit is not None else PROFILE_LIMITS[profile]
+                disable_reasoning = selected in self.lmstudio_reasoning_off and (
+                    kind in {"director", "story_result", "world_plan", "narration"}
+                    or bool(payload.get("response_format"))
                 )
+                output_limit = PROFILE_LIMITS[profile]
+                if request_limit is not None or disable_reasoning:
+                    output_limit = options.get("num_predict", output_limit)
                 response_format = payload.get("response_format")
                 payload = build_payload(
                     config,
@@ -1158,8 +1241,8 @@ class OllamaClient(QObject):
                 )
                 if response_format:
                     payload["response_format"] = response_format
-                    if selected in self.lmstudio_reasoning_off:
-                        payload["reasoning_effort"] = "none"
+                if disable_reasoning:
+                    payload["reasoning_effort"] = "none"
                 url = self.lmstudio_endpoint + "/chat/completions"
                 if tools:
                     payload["messages"] = list(payload["messages"])
@@ -1485,6 +1568,8 @@ class OllamaClient(QObject):
                     value = json.loads(content)
                 except json.JSONDecodeError:
                     # Plain prose is never mined for commands or state mutations.
+                    if self.lmstudio_endpoint:
+                        raise
                     from rpg_vkr.narrative.story import story_text
 
                     value = {"steps": [], "places": [], "check": "none", "reply": story_text(data)}
@@ -1522,6 +1607,19 @@ class OllamaClient(QObject):
                     raise ValueError("Изменение маршрута доступно пространственному миру.")
                 plan_keys = {"steps", "places"} | spatial_keys
                 plan = WorldPlan.from_dict({k: value[k] for k in plan_keys & value.keys()})
+                required_gameplay = self._planning.get("required_gameplay")
+                proposed_gameplay = value.get("gameplay")
+                proposed_command = (
+                    proposed_gameplay.get("command")
+                    if isinstance(proposed_gameplay, dict)
+                    else None
+                )
+                if required_gameplay and (
+                    value.get("reply")
+                    or proposed_command != required_gameplay
+                    and not (value.get("obstacle") and not plan.steps and value["check"] == "none")
+                ):
+                    raise ValueError("Скрытная попытка требует плана или уточнения до расчёта.")
                 additions = value.get("catalog", {"definitions": [], "entities": [], "reason": ""})
                 if not isinstance(additions, dict) or set(additions) != {
                     "definitions",
@@ -1721,6 +1819,7 @@ class OllamaClient(QObject):
                             "hero_description": context.get("hero_description", ""),
                             "resolution": context.get("resolution", []),
                             "interaction_result": context.get("interaction_result", ""),
+                            "interaction_witnesses": context.get("interaction_witnesses", ()),
                             "death_confirmed": context.get("death_confirmed", False),
                             "receipt": context.get("receipt"),
                             "resource_balances": context.get("resource_balances", {}),
@@ -1769,6 +1868,12 @@ class OllamaClient(QObject):
             if isinstance(error, RuntimeFailure) and error.code == "output_truncated":
                 self.last_failure["code"] = "token_limit"
             self._report(kind, model, raw, data, f"{type(error).__name__}: {error}")
+            if (
+                kind == "world_plan"
+                and self.last_failure["code"] in {"invalid_format", "token_limit"}
+                and self._retry_world_plan()
+            ):
+                return
             if self._retry_story(kind, error):
                 return
             if kind in {"director", "story_result"}:

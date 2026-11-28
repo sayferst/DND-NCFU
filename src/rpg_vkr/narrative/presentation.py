@@ -42,7 +42,27 @@ def present_turn(turn) -> TurnPresentation:
 
 def _present_turn(turn) -> TurnPresentation:
     if turn.gameplay and turn.gameplay["command"] != "advance":
-        return TurnPresentation("Итог правил приключения", turn.text, turn.text)
+        from rpg_vkr.narrative.story_quality import ROLL_CALCULATION
+
+        story = "\n".join(
+            line for line in turn.text.splitlines() if not ROLL_CALCULATION.search(line)
+        )
+        if not story:
+            attacks = turn.gameplay["result"].get("attacks", ())
+            if attacks:
+                story = "\n".join(
+                    ("Удар достигает цели." if attack["hit"] else "Удар проходит мимо.")
+                    if attack.get("actor_id") == "hero"
+                    else (
+                        "Ответный удар достигает цели."
+                        if attack["hit"]
+                        else "Ответный удар проходит мимо."
+                    )
+                    for attack in attacks
+                )
+        return TurnPresentation(
+            "Итог правил приключения", story or "Действие рассчитано.", turn.text
+        )
     from rpg_vkr.domain.catalog_actions import ActorAttempt
 
     if isinstance(turn.catalog, ActorAttempt):
