@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "sequence": 1,
-  "issued": 1795984170,
-  "expires": 1796588970,
-  "endpoint": "https://rndde-45-137-41-2.free.pinggy.net/api/v1",
-  "signature": "97jf30J25av0uQGefVK66HtvZG+Pgr0qH+3/4Ftf+pwwqd7OkEFiMIwwriKtFfGGnlA/yQEIObDV5KiSYSLzBg=="
+  "sequence": 2,
+  "issued": 1795985348,
+  "expires": 1796590148,
+  "endpoint": "https://fqpca-45-137-41-2.run.pinggy-free.link/api/v1",
+  "signature": "P0ttPG3PWdyC5tvOmZa4CMmSsmyV+VurJPxhq6IGSFbRvzCLgwmUfIdxLkHRLwy/RI5mNkVu7uN1oYoFaoddCQ=="
 }
