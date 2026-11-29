@@ -25,7 +25,7 @@ def check_resources(progress=lambda value, label: None, *, loopback=False):
         if path.suffix.lower() in {".png", ".ico"} and QImage(str(path)).isNull():
             raise ValueError("Invalid image resource: " + relative)
         checks.append(relative)
-        progress(10 + i * 5, "Ресурсы мира")
+        progress(10 + 40 * i // max(1, len(REQUIRED_RESOURCES) - 1), "Ресурсы мира")
     from rpg_vkr.domain.catalog import seed_catalog
     from rpg_vkr.domain.object_descriptions import default_profiles
     from rpg_vkr.narrative.genres import cards

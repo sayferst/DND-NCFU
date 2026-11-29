@@ -1,0 +1,95 @@
+{
+  "date": "2026-11-29",
+  "scope": "Windows source working tree; not a model quality score",
+  "full_source_check": {
+    "complete": true,
+    "passed": 12917,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 11
+  },
+  "full_check_evidence": "build/check-batches-9550707ed821468a89dc2d5e4fbc8ebf/summary.json",
+  "full_check_log": "build/ui-refresh-full-check.log",
+  "ruff": {
+    "check": "passed",
+    "format": "passed",
+    "files": 623
+  },
+  "focused_checks": [
+    {
+      "scope": "UI and launch",
+      "passed": 59,
+      "seconds": 23.49
+    },
+    {
+      "scope": "music controls and PCM",
+      "passed": 3,
+      "seconds": 0.36
+    },
+    {
+      "scope": "tab scrolling and contrast",
+      "passed": 9,
+      "seconds": 4.64
+    },
+    {
+      "scope": "server accounts including two new operator credential cases",
+      "passed": 12,
+      "seconds": 26.04
+    }
+  ],
+  "focused_sets_overlap_full_suite": true,
+  "native_music_muted": [
+    {
+      "track": "harbor.wav",
+      "volume": 0,
+      "playing": "playing",
+      "paused": "paused",
+      "resumed": "playing",
+      "closed": true
+    },
+    {
+      "track": "forest.wav",
+      "volume": 0,
+      "playing": "playing",
+      "paused": "paused",
+      "resumed": "playing",
+      "closed": true
+    },
+    {
+      "track": "hearth.wav",
+      "volume": 0,
+      "playing": "playing",
+      "paused": "paused",
+      "resumed": "playing",
+      "closed": true
+    }
+  ],
+  "smoke": {
+    "ok": true,
+    "save_json": true,
+    "save_sqlite": true,
+    "rng": true,
+    "world_creation": true,
+    "external_model_requests": 0
+  },
+  "visual_qa": {
+    "screens": [
+      "menu",
+      "adventure",
+      "compact",
+      "settings",
+      "docked",
+      "world-loading",
+      "loading"
+    ],
+    "location": "build/ui-preview",
+    "renderer": "Qt offscreen with installed Segoe UI/Georgia",
+    "story": "authored layout fixture"
+  },
+  "limits": [
+    "Clean tester-machine installer acceptance is pending.",
+    "Native music states tested at volume zero; listening quality not graded.",
+    "Images are 1672x941; no 4K source is claimed.",
+    "The two latest operator credential cases were verified separately in the focused account run."
+  ]
+}

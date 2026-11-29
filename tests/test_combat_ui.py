@@ -66,10 +66,12 @@ def test_merchant_turns_red_and_trade_closes_and_colour_survives_load(window, mo
     assert window.journal.actor_colour("villager").name() != "#e7a1a1"
 
 
-def test_default_text_is_larger_bold_and_user_can_change_it_without_game_mutation(window):
+def test_default_text_is_larger_regular_and_user_can_change_it_without_game_mutation(window):
     assert window.journal.font().pointSize() == 13
-    assert window.journal.font().bold()
+    assert not window.journal.font().bold()
     before = window._session.to_dict()
+    window.bold_text.setChecked(True)
+    assert window.journal.font().bold()
     window.bold_text.setChecked(False)
     assert not window.journal.font().bold()
     assert window._session.to_dict() == before

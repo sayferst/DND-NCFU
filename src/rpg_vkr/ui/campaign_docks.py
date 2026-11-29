@@ -26,6 +26,8 @@ class CampaignDocks:
                 Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
             )
             view = QPlainTextEdit()
+            view.setObjectName("campaignReadout")
+            view.document().setDocumentMargin(10)
             view.setReadOnly(True)
             view.setAccessibleName(title)
             view.setMinimumWidth(120)
@@ -57,7 +59,7 @@ class CampaignDocks:
         ):
             self.window.addDockWidget(area, dock)
             dock.setVisible(self.window.width() >= 900)
-        self.window.resizeDocks(self.panels, [210, 230], Qt.Orientation.Horizontal)
+        self.window.resizeDocks(self.panels, [240, 260], Qt.Orientation.Horizontal)
         self.lock.setChecked(False)
         self.set_locked(False)
 

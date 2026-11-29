@@ -90,6 +90,7 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         layout.setSpacing(12)
 
         title = QLabel("У ворот деревни")
+        title.setObjectName("sceneHeading")
         self.scene_title = title
         title_font = title.font()
         title_font.setPointSize(20)
@@ -162,11 +163,13 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         self._refresh_character()
 
         self.journal = RoleJournal()
+        self.journal.setMinimumHeight(160)
         self.journal.setReadOnly(True)
         self.journal.setAccessibleName("Журнал событий")
         self._render_journal()
         legend = QLabel("Цвета Мастера, героя и NPC настраиваются в настройках игрового журнала")
         self.journal_legend = legend
+        legend.setProperty("secondary", True)
         legend.setWordWrap(True)
         play_layout.addWidget(legend)
         play_layout.addWidget(self.journal, stretch=1)
@@ -221,6 +224,7 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             "Опишите действие своими словами. Мастер отвечает в журнале; расчёты показаны справа."
         )
         self.journal_hint = hint
+        hint.setProperty("secondary", True)
         hint.setWordWrap(True)
         play_layout.addWidget(hint)
 
@@ -228,6 +232,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         play_layout.addWidget(action_label)
         input_row = QHBoxLayout()
         self.action_input = HistoryTextEdit() if multiline_chat else HistoryLineEdit()
+        self.action_input.setObjectName("actionComposer")
+        self.action_input.setMinimumHeight(48)
         self.action_input.setAccessibleName("Ваше действие")
         self.action_input.setPlaceholderText("Опишите действие героя или обратитесь к мастеру")
         self.action_input.setMaxLength(500)
@@ -235,6 +241,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
         input_row.addWidget(self.action_input, stretch=1)
 
         self.send_button = QPushButton("Отправить")
+        self.send_button.setProperty("primary", True)
+        self.send_button.setMinimumHeight(48)
         self.send_button.setEnabled(False)
         input_row.addWidget(self.send_button)
         play_layout.addLayout(input_row)
@@ -888,6 +896,8 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             return
         if hasattr(self, "visuals"):
             self.visuals.close()
+        if hasattr(self, "music_controls"):
+            self.music_controls.shutdown()
         if hasattr(self, "account_access"):
             self.account_access.leave()
         if hasattr(self, "campaign_docks"):
@@ -962,7 +972,7 @@ class MainWindow(EpisodePanels, WorkspaceActions, QMainWindow):
             QMessageBox.warning(self, "Действие не выполнено", str(error))
             return
 
-        # appendPlainText keeps user-supplied HTML and links inert.
+        # Journal messages use insertText, keeping user-supplied HTML and links inert.
         self.journal.append_turn(turn)
         self._dirty = True
         self.action_input.remember(action)

@@ -7,13 +7,16 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-BACKGROUND = Path(__file__).with_name("assets") / "kingdom.png"
+BACKGROUND = Path(__file__).with_name("assets") / "kingdom-v2.png"
 BUTTON_STYLE = """
-    QPushButton { background: #223038; color: #f0dfbc; border: 1px solid #86714d;
-        border-radius: 5px; font-size: 16px; padding: 8px 20px; }
-    QPushButton:hover { background: #36464b; border-color: #efd29b; }
+    QPushButton { background: rgba(27, 43, 53, 215); color: #eadfc9;
+        border: 1px solid #52616a; border-radius: 8px; font-size: 15px; padding: 10px 20px; }
+    QPushButton:hover { background: #304650; border-color: #d6b578; }
     QPushButton:pressed { background: #14222b; }
     QPushButton:focus { border: 2px solid #ffe3ab; }
+    QPushButton[primary="true"] { background: #d6b578; color: #15212a;
+        border: 1px solid #e8ca95; font-weight: 600; }
+    QPushButton[primary="true"]:hover { background: #efd6a6; }
 """
 
 
@@ -43,8 +46,8 @@ class MainMenu(QWidget):
         content.setAutoFillBackground(False)
         outer.addWidget(self.scroll)
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 18, 24, 18)
-        layout.setSpacing(10)
+        layout.setContentsMargins(24, 26, 24, 22)
+        layout.setSpacing(12)
         layout.addStretch(2)
         self.title = QLabel("DND-NCFU")
         self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -60,10 +63,11 @@ class MainMenu(QWidget):
         layout.addWidget(ornament)
         panel = QFrame()
         panel.setMaximumWidth(420)
-        panel.setMinimumWidth(360)
+        panel.setMinimumWidth(320)
+        panel.setObjectName("menuActionCard")
         panel.setStyleSheet(
-            "QFrame { background: rgba(9, 20, 27, 210); "
-            "border: 1px solid #6c5e45; border-radius: 12px; }"
+            "QFrame#menuActionCard { background: rgba(10, 22, 31, 222); "
+            "border: 1px solid #70654f; border-radius: 16px; }"
         )
         buttons = QVBoxLayout(panel)
         self.actions = buttons
@@ -82,6 +86,7 @@ class MainMenu(QWidget):
             button.clicked.connect(callback)
             buttons.addWidget(button)
             self.buttons.append(button)
+        self.buttons[0].setProperty("primary", True)
         window.resume_button = self.buttons[1]
         self.menu_actions = {}
         for name in ("Сохранения", "Фотоальбом"):
@@ -94,10 +99,10 @@ class MainMenu(QWidget):
         window.home_summary.setAlignment(Qt.AlignmentFlag.AlignCenter)
         window.home_summary.setWordWrap(True)
         window.home_summary.setMaximumWidth(520)
-        window.home_summary.setMinimumWidth(360)
+        window.home_summary.setMinimumWidth(300)
         window.home_summary.setMinimumHeight(38)
         window.home_summary.setStyleSheet(
-            "color: #b8c2c4; font-size: 11px; background: transparent;"
+            "color: #c6c8c2; font-size: 12px; background: transparent;"
         )
         layout.addWidget(window.home_summary, 0, Qt.AlignmentFlag.AlignHCenter)
         self.notice_layout = QVBoxLayout()

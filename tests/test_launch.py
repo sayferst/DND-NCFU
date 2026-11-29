@@ -251,7 +251,7 @@ def interact():
             assert window._session.world.hp == 12
             assert window._session.world.max_hp == 14
             assert 'Бросков в сессии: 3' in window.roll_summary.text()
-            assert window.journal.font().bold()
+            assert not window.journal.font().bold()
             assert window.journal.font().pointSize() == 13
             window._run_command('бросить d20')
             assert window._session.turns[-1].roll.value == 17

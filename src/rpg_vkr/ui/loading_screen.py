@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from rpg_vkr.build_info import DISPLAY_NAME, VERSION
 from rpg_vkr.resources import resource_path
+from rpg_vkr.ui.motion import system_reduced_motion
 
 
 class StartupWorker(QThread):
@@ -40,15 +41,17 @@ class LoadingScreen(QWidget):
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(min(900, screen.width() - 40), min(560, screen.height() - 40))
         self.move(screen.center() - self.rect().center())
-        self.background = QPixmap(str(resource_path("rpg_vkr/ui/assets/kingdom.png")))
+        self.background = QPixmap(str(resource_path("rpg_vkr/ui/assets/kingdom-v2.png")))
         self.emblem = QPixmap(str(resource_path("rpg_vkr/ui/assets/DND-NCFU.png")))
         self.value = 0
         self.label = "Пробуждение королевств"
         self.elapsed = QElapsedTimer()
         self.elapsed.start()
+        self.motion_enabled = not system_reduced_motion()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update)
-        self.timer.start(33)
+        if self.motion_enabled:
+            self.timer.start(33)
 
     def set_stage(self, value, label):
         self.value = max(self.value, min(100, value))
@@ -62,7 +65,7 @@ class LoadingScreen(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        t = self.elapsed.elapsed() / 1000
+        t = self.elapsed.elapsed() / 1000 if self.motion_enabled else 0
         area = self.rect()
         p.fillRect(area, QColor("#10202b"))
         if not self.background.isNull():
@@ -115,4 +118,9 @@ class LoadingScreen(QWidget):
         )
         p.setPen(QColor("#aeb8b7"))
         p.drawText(QRectF(12, 10, 150, 24), Qt.AlignmentFlag.AlignLeft, "DND-NCFU " + VERSION)
+        p.drawText(
+            QRectF(20, self.height() - 28, self.width() - 40, 20),
+            Qt.AlignmentFlag.AlignCenter,
+            "Подготавливаем вашу историю",
+        )
         p.end()

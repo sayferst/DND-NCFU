@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -104,6 +105,13 @@ class WorkspaceActions:
 
         settings = QWidget()
         settings_layout = QFormLayout(settings)
+        settings.setMaximumWidth(960)
+        settings_layout.setContentsMargins(24, 24, 24, 24)
+        settings_layout.setVerticalSpacing(14)
+        heading = QLabel("Ваше приключение — в удобном ритме")
+        heading.setProperty("heading", True)
+        heading.setWordWrap(True)
+        settings_layout.addRow(heading)
         self.settings_form = settings_layout
         self.font_size = QSpinBox()
         self.font_size.setRange(9, 20)
@@ -118,11 +126,28 @@ class WorkspaceActions:
         self.journal_theme_choice.setCurrentText(preferences.journal_theme)
         self._journal_color_overrides = dict(preferences.journal_colors)
         settings_layout.addRow("Тема игрового журнала:", self.journal_theme_choice)
+        color_toggle = QToolButton()
+        color_toggle.setText("Настроить отдельные цвета")
+        color_toggle.setCheckable(True)
+        color_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        color_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        settings_layout.addRow(color_toggle)
+        color_panel = QWidget()
+        color_layout = QVBoxLayout(color_panel)
+        color_layout.setContentsMargins(0, 0, 0, 0)
+        color_panel.hide()
+        color_toggle.toggled.connect(color_panel.setVisible)
+        color_toggle.toggled.connect(
+            lambda expanded: color_toggle.setArrowType(
+                Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+            )
+        )
+        settings_layout.addRow(color_panel)
         self.journal_color_buttons = {}
         for key, label in LABELS.items():
             button = QPushButton(label)
             button.clicked.connect(lambda checked=False, role=key: self._choose_journal_color(role))
-            settings_layout.addRow(button)
+            color_layout.addWidget(button)
             self.journal_color_buttons[key] = button
         self.journal_theme_choice.currentTextChanged.connect(self._change_journal_theme)
         from rpg_vkr.ui.journal_colors import journal_palette
@@ -134,9 +159,13 @@ class WorkspaceActions:
         self.journal_preview.set_journal_palette(
             journal_palette(preferences.journal_theme, preferences.journal_colors)
         )
-        for role, label in LABELS.items():
-            if role != "background":
-                self.journal_preview.append_message(role, label, "Пример оформления")
+        for role, label, text in (
+            ("narrator", "Мастер", "В окне таверны горит свет. За дверью слышны голоса."),
+            ("player", "Герой", "Открываю дверь и осматриваюсь."),
+            ("npc", "Хозяин таверны", "— Заходите. У огня ещё есть место."),
+        ):
+            self.journal_preview.append_message(role, label, text)
+        self.journal_preview.moveCursor(QTextCursor.MoveOperation.Start)
         settings_layout.addRow("Предпросмотр:", self.journal_preview)
         settings_layout.addRow("Размер текста журнала:", self.font_size)
         settings_layout.addRow("Тема окна:", self.theme_choice)
@@ -148,6 +177,10 @@ class WorkspaceActions:
         self.animation_mode.setCurrentIndex(preferences.animations)
         settings_layout.addRow("Анимации интерфейса:", self.animation_mode)
         self.animation_mode.currentIndexChanged.connect(self._change_reading)
+        from rpg_vkr.ui.music import MusicControls
+
+        self.music_controls = MusicControls(self._saves.directory.parent / "music.json", self)
+        settings_layout.addRow(self.music_controls)
         if self._v2_settings:
             self.chat_send_mode = QComboBox()
             self.chat_send_mode.addItems(["Enter", "Ctrl+Enter"])
@@ -185,6 +218,7 @@ class WorkspaceActions:
         self.api_settings_button.hide()
         settings_layout.addRow(self.api_settings_button)
         settings_scroll = QScrollArea()
+        settings_scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setWidget(settings)
         self.tabs.addTab(settings_scroll, "Настройки")

@@ -31,7 +31,7 @@ class WorldCreationScreen(QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("worldCreationScreen")
-        self.atlas = QPixmap(str(resource_path("rpg_vkr/ui/assets/world-creation-atlas.png")))
+        self.atlas = QPixmap(str(resource_path("rpg_vkr/ui/assets/world-creation-v2.png")))
         self.state = "ready"
         self.motion_enabled = True
         self.background_art = True
@@ -181,21 +181,15 @@ class WorldCreationScreen(QWidget):
         seconds = self.elapsed.elapsed() / 1000 if self.motion_enabled else 0
         painter.fillRect(self.rect(), QColor("#0b1720"))
         if self.background_art and not self.atlas.isNull():
-            panel_height = self.atlas.height() / 3
-            phase = seconds / 9
-            current = int(phase) % 3
-            blend = min(1.0, (phase % 1) / 0.2)
-            for panel, opacity in (((current - 1) % 3, 1.0), (current, blend)):
-                scale = max(self.width() / self.atlas.width(), self.height() / panel_height)
-                crop_width, crop_height = self.width() / scale, self.height() / scale
-                source = QRectF(
-                    (self.atlas.width() - crop_width) * (0.35 + math.sin(seconds * 0.06) * 0.1),
-                    panel * panel_height + (panel_height - crop_height) / 2,
-                    crop_width,
-                    crop_height,
-                )
-                painter.setOpacity(opacity)
-                painter.drawPixmap(QRectF(self.rect()), self.atlas, source)
+            scale = max(self.width() / self.atlas.width(), self.height() / self.atlas.height())
+            crop_width, crop_height = self.width() / scale, self.height() / scale
+            source = QRectF(
+                (self.atlas.width() - crop_width) * (0.5 + math.sin(seconds * 0.06) * 0.08),
+                (self.atlas.height() - crop_height) / 2,
+                crop_width,
+                crop_height,
+            )
+            painter.drawPixmap(QRectF(self.rect()), self.atlas, source)
         painter.setOpacity(1)
         shade = QLinearGradient(0, 0, 0, self.height())
         shade.setColorAt(0, QColor(4, 12, 20, 100))

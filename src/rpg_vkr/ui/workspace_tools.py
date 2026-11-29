@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 class ReadingPreferences:
     font_size: int = 13
     theme: str = "Системная"
-    bold_text: bool = True
+    bold_text: bool = False
     animations: int = 0
     journal_theme: str = "Тёмное фэнтези"
     journal_colors: dict = field(default_factory=dict)
@@ -83,7 +83,9 @@ def load_preferences(path: Path) -> tuple[ReadingPreferences, str]:
             raise ValueError("Неверный формат настроек.")
         preferences = ReadingPreferences(**data)
         if "bold_text" not in data:
-            preferences = replace(preferences, font_size=min(20, preferences.font_size + 2))
+            preferences = replace(
+                preferences, font_size=min(20, preferences.font_size + 2), bold_text=True
+            )
         return preferences, ""
     except FileNotFoundError:
         return ReadingPreferences(), ""

@@ -29,6 +29,7 @@ def label(text=""):
 
 def install_resolution_panel(window, layout):
     window.resolution_panel = QGroupBox("Кубик и результат")
+    window.resolution_panel.setObjectName("diceCard")
     window.resolution_panel.setMinimumWidth(210)
     window.resolution_panel.setMaximumWidth(330)
     panel = QVBoxLayout(window.resolution_panel)

@@ -6,11 +6,12 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QSyntaxHighlighter,
+    QTextBlockFormat,
     QTextBlockUserData,
     QTextCharFormat,
     QTextCursor,
 )
-from PySide6.QtWidgets import QPlainTextEdit
+from PySide6.QtWidgets import QTextEdit
 
 from rpg_vkr.commands import normalise_action
 from rpg_vkr.domain.combat import NAMES_TO_IDS
@@ -93,11 +94,23 @@ class RoleHighlighter(QSyntaxHighlighter):
         return QColor(colors[role])
 
 
-class RoleJournal(QPlainTextEdit):
+class RoleJournal(QTextEdit):
     def __init__(self) -> None:
         super().__init__()
+        self.setObjectName("storyJournal")
+        # QTextEdit supplies paragraph spacing; every message still uses insertText.
+        self.setAcceptRichText(False)
+        self.setUndoRedoEnabled(False)
+        self.document().setDocumentMargin(22)
         self.highlighter = RoleHighlighter(self.document())
         self.hero_name = "Путник"
+
+    def ensureCursorVisible(self):
+        super().ensureCursorVisible()
+        if self.textCursor().atEnd():
+            # Include the breathing room below the last paragraph, too.
+            scroll = self.verticalScrollBar()
+            scroll.setValue(scroll.maximum())
 
     def set_role_theme(self, dark: bool) -> None:
         self.highlighter.dark = dark
@@ -105,12 +118,16 @@ class RoleJournal(QPlainTextEdit):
 
     def set_journal_palette(self, colors):
         self.highlighter.colors = dict(colors)
+        border = QColor(colors["secondary"])
+        border_css = f"rgba({border.red()}, {border.green()}, {border.blue()}, 85)"
         self.setStyleSheet(
-            "QPlainTextEdit { background: "
+            "QTextEdit#storyJournal { background: "
             + colors["background"]
             + "; color: "
             + colors["narrator"]
-            + "; }"
+            + "; border: 1px solid "
+            + border_css
+            + "; border-radius: 12px; padding: 2px; }"
         )
         self.highlighter.rehighlight()
 
@@ -136,6 +153,15 @@ class RoleJournal(QPlainTextEdit):
         block = self.document().findBlockByNumber(first_block)
         while block.isValid() and block.blockNumber() <= last_block:
             block.setUserData(MessageRole(role, actor_id, speech_only))
+            paragraph = QTextCursor(block)
+            spacing = QTextBlockFormat()
+            empty = not block.text().strip()
+            spacing.setLineHeight(
+                50 if empty else 138, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+            )
+            spacing.setTopMargin(8 if block.blockNumber() == first_block else 0)
+            spacing.setBottomMargin(0 if empty else 3)
+            paragraph.mergeBlockFormat(spacing)
             self.highlighter.rehighlightBlock(block)
             block = block.next()
         self.setTextCursor(cursor)

@@ -9,9 +9,14 @@ RESOURCE_ROOT = (
 )
 REQUIRED_RESOURCES = (
     "rpg_vkr/ui/assets/kingdom.png",
+    "rpg_vkr/ui/assets/kingdom-v2.png",
     "rpg_vkr/ui/assets/DND-NCFU.png",
     "rpg_vkr/ui/assets/DND-NCFU.ico",
     "rpg_vkr/ui/assets/world-creation-atlas.png",
+    "rpg_vkr/ui/assets/world-creation-v2.png",
+    "rpg_vkr/ui/assets/music/harbor.wav",
+    "rpg_vkr/ui/assets/music/forest.wav",
+    "rpg_vkr/ui/assets/music/hearth.wav",
     "data/catalog/seed-v1.json",
     "data/gameplay/catalog-v1.json",
     "data/gameplay/catalog-v2.json",
