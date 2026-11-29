@@ -342,6 +342,13 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
         quote = spoken(text)
         if " ".join(words(quote)) not in " ".join(words(player_text)):
             issues.append("Модель сочинила реплику за игрока.")
+    from rpg_vkr.domain.document_grounding import validate_document_possession
+
+    try:
+        validate_document_possession(prose, frame.inventory)
+    except ValueError as error:
+        issues.append(str(error))
+
     owned = frame.inventory.casefold()
     for item in ("нож", "кинжал", "меч", "топор", "лук", "арбалет", "посох"):
         if not re.search(r"\b" + item, owned) and re.search(

@@ -23,6 +23,7 @@ a = Analysis(
     binaries=[], datas=[*resources, (str(profile), '.'),
         ('D:/NCFU_Training/tools/cloudflared-2026.11.2/cloudflared.exe', 'tools'),
         ('build/release-input/cloudflared-LICENSE', 'licenses/cloudflared'),
+        (str(root / 'server/ssh_host_keys/pinggy-known-hosts'), 'tools'),
         (str(root / 'LICENSES_AND_ATTRIBUTIONS.md'), '.'), *licenses],
     hiddenimports=collect_submodules('rpg_vkr') + collect_submodules('server'),
     hookspath=[], hooksconfig={}, runtime_hooks=[],

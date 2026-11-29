@@ -90,3 +90,39 @@ def test_real_runtime_creates_canonical_session_and_confirmation_cannot_cross_ac
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+
+def test_finish_generated_world_uses_seed_title(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from test_adventure import started
+
+    session = started()
+    store = Mock()
+
+    monkeypatch.setattr(
+        "server.hosted_runtime.public_view", lambda window: {}
+    )
+
+    runtime = SimpleNamespace(
+        active={
+            "id": uuid4().hex,
+            "token": "fixture",
+            "window": SimpleNamespace(_session=session),
+            "job": {"kind": "world", "lease": ""},
+            "declined": False,
+        },
+        store=store,
+        dispose=Mock(),
+    )
+
+    assert session.generated_world is True
+
+    HostedRuntime.finish(runtime)
+
+    metadata = store.complete.call_args.args[4]
+    assert metadata["title"] == session.chronicle.seed.title
+    assert metadata["generated"] is True
+    runtime.dispose.assert_called_once()

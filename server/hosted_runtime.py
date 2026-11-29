@@ -3,6 +3,7 @@
 import json
 import secrets
 import time
+import traceback
 from collections import deque
 from pathlib import Path
 
@@ -238,6 +239,8 @@ class HostedRuntime(QObject):
             if job["kind"] in {"create", "restore"}:
                 self.finish()
         except Exception as error:
+            if not isinstance(error, Denied):
+                traceback.print_exc()
             self.store.fail(
                 identity, error.code if isinstance(error, Denied) else "invalid_game_state"
             )
@@ -280,6 +283,67 @@ class HostedRuntime(QObject):
         if not answer:
             current["declined"] = True
         return answer
+
+
+    def restore_world_checkpoint(self, window, job):
+        import sqlite3
+        from contextlib import closing
+
+        from rpg_vkr.domain.genesis import assemble_seed
+
+        repo = window._campaign_repository
+        session = window._session
+
+        if repo is None or session.generated_world:
+            return
+
+        with self.accounts.transaction() as db:
+            previous = db.execute(
+                "SELECT id FROM hosted_job "
+                "WHERE owner=? AND session_id=? AND base_version=? "
+                "AND kind='world' AND status='failed' "
+                "AND error='game_action_failed' "
+                "ORDER BY created DESC",
+                (job["owner"], job["session_id"], job["base_version"]),
+            ).fetchall()
+
+        for row in previous:
+            candidate = (
+                self.data / "hosted-work"
+                / job["session_id"] / row["id"]
+                / "campaigns.sqlite3"
+            )
+
+            if not candidate.is_file():
+                continue
+
+            try:
+                with closing(sqlite3.connect(
+                    candidate.resolve().as_uri() + "?mode=ro",
+                    uri=True,
+                )) as db:
+                    stages = repo._read_generation_stages(
+                        db, session, repo._generation_key(session)
+                    )
+
+                print("[WORLD] Previous stages:", len(stages), flush=True)
+
+                if len(stages) != 8:
+                    continue
+
+                if stages[-1]["model"] != self.selected_model():
+                    continue
+
+                seed = assemble_seed(session, stages[:-1], stages[-1])
+                repo.checkpoint_seed(session, seed)
+
+                print("[WORLD] CHECKPOINT_RECOVERED", flush=True)
+                return
+
+            except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
+                print("[WORLD] Recovery rejected:", str(error)[:400], flush=True)
+
+        print("[WORLD] No reusable checkpoint", flush=True)
 
     def tick(self):
         if self.closing or self.confirming:
@@ -325,6 +389,7 @@ class HostedRuntime(QObject):
                 if kind == "world":
                     from rpg_vkr.ui.adventure_panel import begin_world
 
+                    self.restore_world_checkpoint(window, current['job'])
                     begin_world(window)
                 elif kind == "action":
                     if not window._session.generated_world:
@@ -344,6 +409,8 @@ class HostedRuntime(QObject):
             elif time.monotonic() - current["quiet"] > 0.25:
                 self.finish()
         except Exception as error:
+            if not isinstance(error, Denied):
+                traceback.print_exc()
             self.store.fail(
                 current["id"], error.code if isinstance(error, Denied) else "game_action_failed"
             )
@@ -356,6 +423,9 @@ class HostedRuntime(QObject):
         if current["declined"]:
             raise Denied(409, "action_cancelled")
         if job["kind"] == "world" and not session.generated_world:
+            print("[WORLD] Status:", window.world_generation_status.text(), flush=True)
+            print("[WORLD] Model failure:", window.ollama.last_failure, flush=True)
+            print("[WORLD] Stages:", len(window._world_stages or []), flush=True)
             raise Denied(503, "world_generation_failed")
         body = session.to_dict()
         if (
@@ -375,7 +445,7 @@ class HostedRuntime(QObject):
             public_view(window),
             {
                 "hero": session.character.name,
-                "title": session.generated_world.title if session.generated_world else "Новый мир",
+                "title": session.chronicle.seed.title if session.generated_world else "Новый мир",
                 "location": frame.location,
                 "world_id": session.campaign.world_id,
                 "generated": bool(session.generated_world),

@@ -25,6 +25,7 @@ BRANCH = "local-master-address"
 DISCOVERY = "https://raw.githubusercontent.com/sayferst/DND-NCFU/" + BRANCH + "/endpoint.json"
 REMOTE = "https://github.com/sayferst/DND-NCFU.git"
 TOOL_SHA256 = "555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113"
+PINGGY_KNOWN_HOSTS_SHA256 = "4ad17e31939565a27fb4fa3a03d031fcf51c1cb6532e269c1e457ed121101fe4"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -114,8 +115,100 @@ class HostedTunnel(QObject):
         if self.worker and self.worker.is_alive():
             return
         self.stop_event.clear()
-        self.worker = threading.Thread(target=self.work, daemon=True)
+        self.worker = threading.Thread(target=self.work_pinggy, daemon=True)
         self.worker.start()
+
+    def work_pinggy(self):
+        """Renew a free HTTPS tunnel before its 60-minute lifetime ends."""
+        try:
+            ssh = shutil.which("ssh.exe")
+            hosts = resource_path("tools/pinggy-known-hosts")
+            if not hosts.is_file() and not getattr(sys, "frozen", False):
+                hosts = Path(__file__).parent / "ssh_host_keys/pinggy-known-hosts"
+            if not ssh or not hosts.is_file() or hashlib.sha256(hosts.read_bytes()).hexdigest() != PINGGY_KNOWN_HOSTS_SHA256:
+                raise ValueError("SSH или проверенный открытый ключ туннеля недоступен.")
+            self.directory.mkdir(parents=True, exist_ok=True)
+            key = self.directory / "pinggy-id-ed25519"
+            if not key.exists():
+                result = subprocess.run(
+                    ["ssh-keygen.exe", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+                    stdin=subprocess.DEVNULL, capture_output=True, creationflags=NO_WINDOW, timeout=20,
+                )
+                if result.returncode:
+                    raise ValueError("Не удалось создать локальный ключ подключения.")
+            while not self.stop_event.is_set():
+                self.report("Открываем защищённый адрес игры…")
+                process = subprocess.Popen(
+                    [ssh, "-T", "-p", "443", "-i", str(key), "-o", "IdentitiesOnly=yes",
+                     "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(hosts),
+                     "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30",
+                     "-R", f"0:127.0.0.1:{self.port}", "free.pinggy.io"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
+                )
+                self.process = process
+                lines = queue.Queue(maxsize=128)
+
+                def read_lines(current=process):
+                    for line in current.stdout:
+                        if not re.search(r"token|secret|password|authorization", line, re.I):
+                            self.recent_messages.append(line[:4096].rstrip())
+                        try:
+                            lines.put_nowait(line[:4096])
+                        except queue.Full:
+                            pass
+
+                threading.Thread(target=read_lines, daemon=True).start()
+                endpoint = ""
+                deadline = time.monotonic() + 60
+                while not self.stop_event.is_set() and time.monotonic() < deadline:
+                    try:
+                        line = lines.get(timeout=.5)
+                    except queue.Empty:
+                        if process.poll() is not None:
+                            break
+                        continue
+                    match = re.search(r"https://[a-z0-9-]+\.(?:run\.pinggy-free\.link|free\.pinggy\.net)", line)
+                    if match:
+                        endpoint = match[0] + "/api/v1"
+                        break
+                if not endpoint:
+                    raise ValueError("SSH подключился, но не выдал адрес игры.")
+                self.identity.set_endpoint(endpoint)
+                healthy = False
+                for _ in range(20):
+                    if self.stop_event.is_set():
+                        return
+                    try:
+                        request = urllib.request.Request(endpoint + "/health", headers={"Cache-Control": "no-cache"})
+                        with urllib.request.build_opener(NoRedirect).open(request, timeout=5) as response:
+                            healthy = json.loads(response.read(4096)).get("service") == "dnd-hosted-game"
+                        if healthy:
+                            break
+                    except (OSError, ValueError):
+                        pass
+                    self.stop_event.wait(1)
+                if not healthy:
+                    raise ValueError("Внешний HTTPS-адрес не отвечает на проверку сервера.")
+                self.endpoint = endpoint
+                self.publish_address()
+                self.report("Сервер доступен тестерам", endpoint)
+                # The free tunnel ends after 60 minutes. Publish a new signed address first.
+                deadline = time.monotonic() + 50 * 60
+                while not self.stop_event.wait(1) and time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        raise ValueError("Сетевое подключение закрылось. Нажмите «Подключить заново».")
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=10)
+                self.endpoint = ""
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.report(str(error) if isinstance(error, ValueError) else "Ошибка защищённого подключения.")
+        finally:
+            self.identity.endpoint = ""
+            self.endpoint = ""
+            if self.process and self.process.poll() is None:
+                self.process.terminate()
 
     def publish_address(self):
         path = self.directory / "address-sequence.json"

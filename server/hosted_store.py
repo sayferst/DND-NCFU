@@ -303,11 +303,29 @@ class HostedStore:
 
     def fail(self, identity, code):
         with self.accounts.transaction() as db:
+            now = self.accounts.now()
+            job = db.execute(
+                "SELECT owner,kind,lease FROM hosted_job "
+                "WHERE id=? AND status IN ('queued','running')",
+                (identity,),
+            ).fetchone()
+            if job is None:
+                return
             db.execute(
                 "UPDATE hosted_job SET status='failed',error=?,updated=? WHERE id=? "
                 "AND status IN ('queued','running')",
-                (code[:80], self.accounts.now(), identity),
+                (code[:80], now, identity),
             )
+            if job["kind"] == "world" and job["lease"]:
+                active = db.execute(
+                    "SELECT 1 FROM play "
+                    "WHERE id=? AND owner=? AND closed IS NULL",
+                    (job["lease"], job["owner"]),
+                ).fetchone()
+                if active:
+                    self.accounts._settle(
+                        db, job["owner"], now, close="world_failed"
+                    )
 
     def ask_confirmation(self, identity, question):
         nonce = uuid4().hex

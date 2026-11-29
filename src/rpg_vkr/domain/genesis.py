@@ -82,6 +82,8 @@ RULES = {
         "Укажи workplace из подтверждённых мест, если NPC работает вне стартовой сцены. "
         "Если NPC действительно носит шлем с защитой шеи, укажи его название в neck_helmet. "
         "У объекта можно указать mass_g и volume_ml целыми числами. Пропусти неизвестные значения. "
+        "Не помещай в карманы, сумку или руки героя незарегистрированные вещи. "
+        "Сюжетные документы сначала создай как доступные объекты сцены. "
         "Сведения из private_plot скрыты от героя. Действия героя решает игрок."
     ),
 }
@@ -543,6 +545,10 @@ def assemble_seed(session, prior, last):
         spatial=True,
         timed_travel=True,
     )
+    from rpg_vkr.domain.document_grounding import validate_document_possession
+
+    validate_document_possession(seed.opening, seed.scene.inventory())
+
     if not any(actor.place == seed.scene.current for actor in seed.scene.actors):
         raise ValueError("В начальной локации нужен собеседник.")
     return replace(seed, version=3, canon={"revision": REVISION, "stages": list(prior[1:7])})

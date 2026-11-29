@@ -99,3 +99,32 @@ def test_failed_compare_and_swap_cannot_partially_publish_a_candidate(hosted):
     assert json.loads(store.private_session(admin, identity)["body"]) == private
     assert store.view(admin, identity)["journal"] == "У причала тихо."
     assert store.status(admin, action["job_id"])["status"] == "running"
+
+
+def test_failed_world_closes_game_time_lease(hosted):
+    store, admin, player = hosted
+    accounts = store.accounts
+
+    request = uuid4().hex
+    accounts.request_time(player, 5, request)
+    accounts.resolve_request(admin, request, "approved")
+
+    created, _, metadata, _ = create(store, player)
+
+    lease = uuid4().hex
+    accounts.start(player, metadata["world_id"], lease)
+
+    job = store.accept(
+        player, uuid4().hex, created["session_id"],
+        "world", {}, 1, lease=lease
+    )
+    store.start(player, job["job_id"])
+    store.fail(job["job_id"], "game_action_failed")
+
+    assert accounts.profile(player)["active"] is None
+    assert store.status(player, job["job_id"])["status"] == "failed"
+
+    balance = accounts.profile(player)["remaining_ms"]
+    accounts.heartbeat(player, lease)
+    assert accounts.profile(player)["active"] is None
+    assert accounts.profile(player)["remaining_ms"] == balance

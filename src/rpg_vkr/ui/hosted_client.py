@@ -840,6 +840,13 @@ class HostedGame(QMainWindow):
                 progress=SimpleNamespace(enabled=bool(self.view)),
             )
             self.world.prepare(hero, error_text(error))
+        if self.job_kind in {"create", "world"} and self.lease:
+            lease, self.lease = self.lease, ""
+            self.call(
+                "accounts/finish",
+                lambda _value, failure: self.notice(error_text(failure)) if failure else None,
+                lease=lease,
+            )
 
     def cancel_job(self):
         if self.job_id:
