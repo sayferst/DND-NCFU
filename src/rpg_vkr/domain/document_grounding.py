@@ -2,7 +2,6 @@
 
 import re
 
-
 DOCUMENTS = {
     "artifact_list": r"\bспис(?:ок|к[а-я]*)\s+артефакт",
     "list": r"\bспис(?:ок|к[а-я]*)\b",
@@ -33,7 +32,7 @@ def validate_document_possession(text, inventory):
         if not match:
             continue
 
-        claim = sentence[match.end():]
+        claim = sentence[match.end() :]
 
         if re.search(r"\b(?:нет|отсутствует|не обнаруживаете)\b", claim):
             continue
@@ -42,13 +41,12 @@ def validate_document_possession(text, inventory):
             if not re.search(pattern, claim):
                 continue
 
-            if kind == "list" and re.search(
-                DOCUMENTS["artifact_list"], claim
-            ):
+            if kind == "list" and re.search(DOCUMENTS["artifact_list"], claim):
                 continue
 
             if not re.search(pattern, inventory):
                 raise ValueError(
-                    "Неподтвержденный документ у героя: " + kind
+                    "Неподтвержденный документ у героя: "
+                    + kind
                     + ". Используй фактический инвентарь."
                 )

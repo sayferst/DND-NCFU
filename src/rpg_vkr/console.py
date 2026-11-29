@@ -287,9 +287,9 @@ def main():
         return 1
     console = OwnerConsole(controller, owned_server=owned)
     from server.hosted_api import HostedAPI, HostedServer
+    from server.hosted_identity import HostIdentity
     from server.hosted_runtime import HostedRuntime
     from server.hosted_store import HostedStore
-    from server.hosted_identity import HostIdentity
     from server.hosted_tunnel import HostedTunnel
 
     store = HostedStore(accounts)
@@ -321,7 +321,9 @@ def main():
         console.pages.addTab(network, "Подключение тестеров")
         tunnel = HostedTunnel(identity, data, public.server_port, console)
         console.tunnel = tunnel
-        tunnel.changed.connect(lambda text, url: network_status.setText(text + ("\n" + url if url else "")))
+        tunnel.changed.connect(
+            lambda text, url: network_status.setText(text + ("\n" + url if url else ""))
+        )
         reconnect.clicked.connect(tunnel.start)
         QTimer.singleShot(1500, tunnel.start)
     console.show()

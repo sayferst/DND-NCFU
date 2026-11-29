@@ -1,8 +1,8 @@
 """Windows thin client: local settings and audio, server-owned game state."""
 
 import argparse
-import os
 import json
+import os
 from pathlib import Path
 
 from PySide6.QtGui import QIcon
@@ -30,8 +30,12 @@ def main():
     window.show()
     if args.smoke_test:
         app.processEvents()
-        result = {"ok": window.isVisible(), "role": profile.role,
-                  "passwords_embedded": False, "external_model_requests": 0}
+        result = {
+            "ok": window.isVisible(),
+            "role": profile.role,
+            "passwords_embedded": False,
+            "external_model_requests": 0,
+        }
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps(result, indent=2), encoding="utf-8")
