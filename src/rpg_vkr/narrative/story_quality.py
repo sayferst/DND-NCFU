@@ -145,7 +145,11 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
         "armour": r"шлем|забрал|доспех|брон",
         "reflected": r"отраж|отброс\w*.*маг",
         "warded": r"маг\w*\s+(?:преград|защит|барьер)|чар\w*",
-        "parried": r"отби|парир|отв[её]л\w*\s+клин",
+        "parried": (
+            r"отби|парир|отв[её]л\w*\s+клин|"
+            r"клин\w*[^.!?\n]{0,60}(?:встреча\w*|отвод\w*)|"
+            r"отвод\w*[^.!?\n]{0,35}(?:оружи\w*|лезви\w*|меч\w*|клин\w*)"
+        ),
         "evaded": r"уверн|уклони|отступ|пригнул|уходит|отпрян",
         "off_target": r"смещ|в другое место|отвод|отвед|вместо",
         "fatal": r"погиб|смерт|умер|м[её]ртв",
@@ -226,7 +230,10 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
     if uninspected_unlock and re.search(
         r"\b(?:внутри\s+(?:сундук\w*\s+)?(?:пуст\w*|леж\w*|нет|вид\w*)|"
         r"на дне\s+(?:вид\w*|леж\w*|сундук\w*)|"
-        r"вы\s+(?:заглядываете|видите)\s+внутрь)\b",
+        r"вы\s+(?:заглядываете|видите)\s+внутрь|"
+        r"вы\s+(?:открываете|откидываете|поднимаете|поворачиваете)\s+(?:крышк\w*|дверц\w*)|"
+        r"(?:крышк\w*|дверц\w*)\s+(?:\w+\s+){0,2}(?:откидыва\w*|распахива\w*|открыва\w*)|"
+        r"открывая\s+содержимое)\b",
         prose,
         re.I,
     ):
@@ -246,10 +253,17 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
         )
     interaction = campaign.get("interaction_result", "")
     witnesses = campaign.get("interaction_witnesses", ())
+    witness_claims = re.sub(
+        r"\b(?:не\s+(?:означает|значит|доказывает)|нельзя\s+(?:сказать|утверждать))"
+        r"\s*,?\s*что[^.!?\n]{0,100}?никто\s+не\s+замет\w*",
+        "",
+        prose,
+        flags=re.I,
+    )
     if witnesses and re.search(
         r"\b(?:никто\s+не\s+замет|не\s+замет\w*\s+(?:пропаж|вас)|"
         r"не\s+замечая\s+(?:пропаж|вас)|успе\w*\s+незаметно\s+(?:взять|забрать))",
-        prose,
+        witness_claims,
         re.I,
     ):
         issues.append("Квитанция подтверждает свидетелей. Не скрывай их реакцию.")

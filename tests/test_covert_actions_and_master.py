@@ -17,6 +17,7 @@ from rpg_vkr.narrative.catalog_protocol import (
     creation_schema,
     explicit_creation,
     previously_described_accessory,
+    requested_creation_name,
     resolve_action_reference,
     validate_creation,
 )
@@ -486,3 +487,97 @@ def test_aimed_hit_cannot_move_gear_in_prose_only():
                 ]
             },
         )
+
+
+@pytest.mark.parametrize(
+    ("player_text", "expected"),
+    [
+        ("Создай NPC по имени Нора, смотрительницу гавани.", "Нора"),
+        ("Создай кошку по имени Элла-Мэй.", "Элла-Мэй"),
+        ("Добавь человека по имени «Ганс Христиан».", "Ганс Христиан"),
+        ("Добавь человека по имени Ганс Христиан.", ""),
+        ("Добавь смотрительницу гавани.", ""),
+    ],
+)
+def test_creation_binds_only_an_unambiguous_explicit_name(player_text, expected):
+    assert requested_creation_name(player_text) == expected
+
+
+def test_creation_schema_and_validator_preserve_the_player_given_name():
+    request = "Создай NPC по имени Нора, смотрительницу гавани."
+    schema = creation_schema("street", text=request)
+    variants = schema["properties"]["catalog"]["anyOf"]
+    for variant in variants:
+        name = variant["properties"]["definitions"]["items"]["properties"]["name"]
+        assert name == {"enum": ["Нора"]}
+        definition_schema = variant["properties"]["definitions"]["items"]["properties"]
+        if definition_schema["kind"] == {"enum": ["actor"]}:
+            properties = definition_schema["properties"]
+            assert set(ABILITY_NAMES) <= set(properties["required"])
+    definition = Definition(
+        "watcher",
+        "Смотрительница",
+        "actor",
+        ("npcs",),
+        {
+            "appearance": "Синий плащ",
+            "occupation": "Смотрительница",
+            "goals": ["Найти лодку"],
+            "hp_max": 8,
+        },
+    )
+    with pytest.raises(ValueError, match="явно заданное игроком"):
+        validate_creation(
+            {"reason": "Появление"},
+            (definition,),
+            (Entity("nora", "watcher", "street", state={"hp": 8}),),
+            "street",
+            text=request,
+        )
+
+
+@pytest.mark.parametrize(
+    ("text", "target"),
+    [
+        ("Писарь, что ты от меня хочешь?", "scribe"),
+        ("Писарь, почему ты здесь?", "scribe"),
+        ("Писарь, помнишь нашу беседу?", "scribe"),
+        ("Писарь, что ты знаешь? Затем беру амулет.", ""),
+        ("Писарь, как дела, я беру амулет?", ""),
+        ("Писарь, дай мне амулет.", ""),
+        ("Мастер, что я вижу?", ""),
+        ("Неизвестный, что ты знаешь?", ""),
+    ],
+)
+def test_direct_npc_questions_do_not_request_a_world_change(text, target):
+    from rpg_vkr.narrative.routing import direct_npc_question
+
+    session = courtyard(0, owner_rules=1)
+    before, rng = session.to_dict(), session.dice.checkpoint()
+    assert direct_npc_question(session, text) == target
+    assert session.to_dict() == before and session.dice.checkpoint() == rng
+
+
+def test_world_plan_grammar_keeps_actions_separate_from_a_general_check(qt_app, monkeypatch):
+    from rpg_vkr.narrative.ollama import OllamaClient
+
+    session = courtyard(0, owner_rules=1)
+    client = OllamaClient()
+    client.models = ("fixture",)
+    client.use_lmstudio()
+    calls = []
+    monkeypatch.setattr(client, "_start", lambda path, kind, body: calls.append(body))
+    client.plan_world(build_frame(session), "fixture", "Осматриваю площадь", {})
+    schema = calls[0]["response_format"]["json_schema"]["schema"]
+    check, actions = schema["anyOf"]
+    assert check["properties"]["steps"]["maxItems"] == 0
+    assert actions["properties"]["steps"]["minItems"] == 1
+    assert actions["properties"]["check"] == {"enum": ["none"]}
+    assert check["properties"]["queries"]["items"]["type"] == "string"
+    assert check["properties"]["queries"]["maxItems"] == 5
+    assert check["properties"]["places"]["maxItems"] == 0
+    assert check["properties"]["split_route"]["type"] == "object"
+    assert not actions["additionalProperties"]
+    client.use_local()
+    client.plan_world(build_frame(session), "fixture", "Осматриваю площадь", {})
+    assert "response_format" not in calls[-1]

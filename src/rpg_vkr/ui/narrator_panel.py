@@ -696,6 +696,12 @@ def request_chat(window, text):
                 return True
             if resolve_explicit_turn(window, text):
                 return True
+            from rpg_vkr.narrative.routing import direct_npc_question
+
+            if target := direct_npc_question(window._session, text):
+                window._chat_target_id = target
+                continue_story(window, text)
+                return True
         window.ollama.plan_world(
             build_frame(window._session),
             window.local_model.currentText(),
@@ -1020,8 +1026,11 @@ def local_known_reply(session, text):
 def continue_story(window, text):
     from rpg_vkr.storage.knowledge import retrieve
 
-    campaign = campaign_context(window._session, last_interlocutor(window._session), query=text)
-    campaign["requested_target"] = getattr(window, "_chat_target_id", "")
+    target = getattr(window, "_chat_target_id", "")
+    campaign = campaign_context(
+        window._session, target or last_interlocutor(window._session), query=text
+    )
+    campaign["requested_target"] = target
     campaign["obstacle"] = getattr(window, "_story_obstacle", "")
     campaign["proposed_memories"] = [
         n for n in getattr(window, "_pending_memories", []) if not n["private"]
@@ -1050,8 +1059,11 @@ def accept_inline_reply(window, text, reply):
     from rpg_vkr.storage.knowledge import retrieve
 
     frame = build_frame(window._session)
-    campaign = campaign_context(window._session, last_interlocutor(window._session), query=text)
-    campaign["requested_target"] = getattr(window, "_chat_target_id", "")
+    target = getattr(window, "_chat_target_id", "")
+    campaign = campaign_context(
+        window._session, target or last_interlocutor(window._session), query=text
+    )
+    campaign["requested_target"] = target
     campaign["obstacle"] = getattr(window, "_story_obstacle", "")
     context = story_context(
         frame,

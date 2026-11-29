@@ -500,10 +500,11 @@ class OllamaClient(QObject):
         except ValueError as error:
             self.failed.emit(str(error))
             return
-        from rpg_vkr.learning.corpus import POLICY, references
+        from rpg_vkr.learning.corpus import POLICY
 
         state = dict(state)
-        state.update(references(text))
+        state.pop("archive_references", None)
+        state.pop("archive_reference_policy", None)
         from rpg_vkr.world_library.narrator import retrieve as library_retrieve
 
         if "world_library" not in state:
@@ -533,7 +534,7 @@ class OllamaClient(QObject):
                     "type": "json_schema",
                     "json_schema": {
                         "name": "catalog_creation",
-                        "schema": creation_schema(state["current"]),
+                        "schema": creation_schema(state["current"], text=text),
                     },
                 }
             self._planning["payload"] = payload
@@ -775,6 +776,13 @@ class OllamaClient(QObject):
                 },
             ],
         }
+        if self.lmstudio_endpoint:
+            from rpg_vkr.narrative.catalog_protocol import world_plan_schema
+
+            self._planning["payload"]["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "world_plan", "schema": world_plan_schema()},
+            }
         self._start("/api/chat", "world_plan", self._planning["payload"])
 
     def _retry_world_plan(self):
@@ -1688,7 +1696,11 @@ class OllamaClient(QObject):
                     ):
                         raise ValueError("Регистрация выполняется отдельно от других действий.")
                     validate_creation(
-                        additions, definitions, entities, self._planning["state"]["current"]
+                        additions,
+                        definitions,
+                        entities,
+                        self._planning["state"]["current"],
+                        text=self._planning["text"],
                     )
                     definitions, entities = canonical_creation(definitions, entities)
                 if (definitions or entities) and value["check"] != "none":

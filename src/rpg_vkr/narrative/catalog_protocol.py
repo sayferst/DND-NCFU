@@ -77,6 +77,20 @@ def resolve_action_reference(state, command, text):
     return {"command": command, "args": {key: matches[0]}}
 
 
+def requested_creation_name(text):
+    """Bind an explicit name, never infer one from a description or a role."""
+    import re
+
+    quoted = re.search(r'\bпо\s+имени\s+[«"]([^»"\n]{1,80})[»"]', text, re.I)
+    if quoted:
+        name = quoted[1].strip()
+        return name if re.fullmatch(r"[A-Za-zА-Яа-яЁё]+(?:[ -][A-Za-zА-Яа-яЁё]+)*", name) else ""
+    match = re.search(r"\bпо\s+имени\s+([A-ZА-ЯЁ][a-zа-яё]*(?:-[A-ZА-ЯЁ][a-zа-яё]*)*)", text)
+    if not match or re.match(r"\s+[A-ZА-ЯЁ]", text[match.end() :]):
+        return ""
+    return match[1]
+
+
 def creation_messages(state, text, world_brief=""):
     import json
 
@@ -110,6 +124,13 @@ def creation_messages(state, text, world_brief=""):
         "Не добавляй покупку, магические эффекты, новые пути или предметы в инвентаре героя. "
         "Установленные предметы и персонажей не дублируй. " + OBJECT_CREATION_GUIDE
     )
+    system += (
+        " Для существа явно задай strength,dexterity,constitution,intelligence,wisdom,charisma "
+        "от 1 до 30 с учётом его вида и размера. Обычному животному не назначай "
+        "человеческие способности и магию только ради необычного описания."
+    )
+    if name := requested_creation_name(text):
+        system += " Имя задано игроком. Поле name должно быть ровно «" + name + "»."
     return [
         {"role": "system", "content": system},
         {
@@ -122,10 +143,11 @@ def creation_messages(state, text, world_brief=""):
     ]
 
 
-def creation_schema(current):
+def creation_schema(current, *, text=""):
     from rpg_vkr.domain.character import ABILITY_NAMES
     from rpg_vkr.domain.genesis import array, record
 
+    request_text = text
     text, integer = {"type": "string"}, {"type": "integer"}
     hp = integer | {"minimum": 1, "maximum": 100_000}
     actor = {"appearance": text, "hp_max": hp, "goals": array(text, 1, 3)}
@@ -135,8 +157,12 @@ def creation_schema(current):
         {"public_purpose": text, "public_material": text, "portable": {"type": "boolean"}},
     )
     variants = (
-        ("actor", ["npcs"], record(actor | {"occupation": text}, abilities | {"class": text})),
-        ("actor", ["creatures"], record(actor | {"creature_type": {"enum": ["beast"]}}, abilities)),
+        ("actor", ["npcs"], record(actor | {"occupation": text} | abilities, {"class": text})),
+        (
+            "actor",
+            ["creatures"],
+            record(actor | {"creature_type": {"enum": ["beast"]}} | abilities),
+        ),
         ("item", ["miscellaneous", "quest", "armour", "weapons", "medicine"], item),
         ("material", ["materials"], item),
     )
@@ -145,7 +171,9 @@ def creation_schema(current):
         definition = record(
             {
                 "id": text,
-                "name": text,
+                "name": {"enum": [name]}
+                if (name := requested_creation_name(request_text))
+                else text,
                 "kind": {"enum": [kind]},
                 "categories": array({"enum": categories}, 1, 1),
                 "properties": properties,
@@ -203,7 +231,51 @@ def explicit_creation(text):
     )
 
 
-def validate_creation(additions, definitions, entities, current):
+def world_plan_schema():
+    """Constrain JSON syntax; Session remains responsible for references and effects."""
+    from rpg_vkr.domain.challenge import CHALLENGES
+    from rpg_vkr.domain.genesis import array, record
+
+    text = {"type": "string"}
+    object_value = {"type": "object", "additionalProperties": True}
+    nullable_object = {"anyOf": [object_value, {"type": "null"}]}
+    optional = {
+        "catalog": record(
+            {
+                "definitions": {"type": "array", "items": object_value},
+                "entities": {"type": "array", "items": object_value},
+                "reason": text,
+            }
+        ),
+        "queries": array(text | {"minLength": 1, "maxLength": 100}, 0, 5),
+        "attempt": nullable_object,
+        "memories": array(object_value, 0, 8),
+        "trade": nullable_object,
+        "reply": text,
+        "dialogue_target": text,
+        "obstacle": text,
+        "assessment": nullable_object,
+        "gameplay": nullable_object,
+        "library_requests": array(object_value, 0, 2),
+        "split_route": object_value,
+        "positions": array(object_value, 0, 2),
+    }
+    return {
+        "anyOf": [
+            record(
+                {
+                    "steps": array(object_value, 0 if check else 1, 0 if check else 6),
+                    "places": array(object_value, 0, 0 if check else 2),
+                    "check": {"enum": ["none", *CHALLENGES] if check else ["none"]},
+                },
+                optional,
+            )
+            for check in (True, False)
+        ]
+    }
+
+
+def validate_creation(additions, definitions, entities, current, *, text=""):
     reason = additions.get("reason")
     if (
         len(definitions) != 1
@@ -213,6 +285,8 @@ def validate_creation(additions, definitions, entities, current):
     ):
         raise ValueError("Для появления нужны один тип, один экземпляр и причина.")
     definition, entity = definitions[0], entities[0]
+    if (name := requested_creation_name(text)) and definition.name != name:
+        raise ValueError("Сохрани имя, явно заданное игроком: " + name)
     if entity.definition_id != definition.id or entity.parent_id != current or entity.owner_id:
         raise ValueError("Экземпляр нового типа должен появиться в текущем месте.")
     props = definition.properties

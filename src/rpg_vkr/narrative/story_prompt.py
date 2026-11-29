@@ -237,8 +237,9 @@ def render_context(context):
             + "; ".join(nearby)
             + ". Ранние рассказы отсюда не могут его изменить."
         )
-    if brief.get("mode") != "dialogue":
-        lines.append("Окружение: " + facts.get("scene", ""))
+    scene_label = "Обстоятельства разговора: " if brief.get("mode") == "dialogue" else "Окружение: "
+    if facts.get("scene"):
+        lines.append(scene_label + facts["scene"])
     if facts.get("confirmed_result"):
         lines.append("Рассчитанный исход текущего действия: " + facts["confirmed_result"])
     if context.get("challenge_result"):

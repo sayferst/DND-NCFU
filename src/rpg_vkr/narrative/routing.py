@@ -11,6 +11,30 @@ def addressed_to_master(text):
     return bool(re.match(r"\s*(?:мастер|рассказчик|ведущий)\b", unquoted(text)))
 
 
+def direct_npc_question(session, text):
+    """Route one addressed question to prose without asking for a world transaction."""
+    from rpg_vkr.narrative.turn_brief import mentioned_actors
+
+    address, comma, question = text.partition(",")
+    if not comma or not 1 <= len(address.split()) <= 3:
+        return ""
+    if not re.fullmatch(
+        r"\s*(?:кто|что|чего|чем|как|где|куда|откуда|когда|почему|зачем|сколько|"
+        r"какой|какая|какое|какие|помнишь|помните)\b[^,;.!?\n]{0,350}\?\s*",
+        question,
+        re.I,
+    ):
+        return ""
+    scene = session.interaction_state()
+    actors = [
+        {"id": actor.id, "name": actor.name}
+        for actor in scene.actor_refs
+        if actor.present_at(scene.current) and session.actor_is_here(actor.id)
+    ]
+    targets = mentioned_actors(address, actors)
+    return targets[0] if len(targets) == 1 else ""
+
+
 def infer_meaning(session, text, interpretation=None):
     from rpg_vkr.narrative.dialogue import last_interlocutor
 

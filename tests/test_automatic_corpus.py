@@ -94,7 +94,7 @@ def test_natural_language_retrieval_and_budget():
     assert any("пекар" in r["title"] for r in corpus.retrieve("говорю с пекарем"))
 
 
-def test_real_genesis_planner_and_writer_payloads_automatically_contain_corpus(qt_app, monkeypatch):
+def test_archive_inspires_genesis_without_becoming_live_campaign_evidence(qt_app, monkeypatch):
     s = hero()
     before = s.to_dict(), s.dice.checkpoint()
     frame = build_frame(s)
@@ -106,13 +106,15 @@ def test_real_genesis_planner_and_writer_payloads_automatically_contain_corpus(q
     client.plan_world(frame, "fixture", "разжечь сухую растопку", {})
     for kind, body in calls:
         data = json.loads(body["messages"][1]["content"])
-        refs = (data["state"] if kind == "world_plan" else data)["archive_references"]
-        assert refs and all(r["kind"] == "archive_example_not_fact" for r in refs)
+        if kind == "world_plan":
+            assert "archive_references" not in data["state"]
+        else:
+            refs = data["archive_references"]
+            assert refs and all(r["kind"] == "archive_example_not_fact" for r in refs)
     context = story_context(frame, "fixture", "разжечь сухую растопку")
-    assert context["archive_references"][0]["id"] == "USER-SYN-EVERYDAY-1000:0001"
+    assert "archive_references" not in context
     payload = story_payload(frame, "fixture", "разжечь сухую растопку", context=context)
-    assert "USER-SYN-EVERYDAY-1000:0001" in json.dumps(payload, ensure_ascii=False)
-    assert "не факты кампании" in json.dumps(payload, ensure_ascii=False)
+    assert "USER-SYN-EVERYDAY-1000:0001" not in json.dumps(payload, ensure_ascii=False)
     assert (s.to_dict(), s.dice.checkpoint()) == before
 
 

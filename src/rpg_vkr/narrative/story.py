@@ -60,9 +60,6 @@ def story_context(
     if confirmed:
         brief = {**brief, "mode": "result", "clarification": ""}
     if brief.get("mode") == "dialogue":
-        facts.pop(
-            "scene", None
-        )  # A conversation needs the speaker's situation, not another panorama.
         memory["npcs"] = [n for n in memory.get("npcs", ()) if n.get("id") == brief["target_id"]]
     recent = []
     for event in list(history)[-3:]:
@@ -144,10 +141,6 @@ def story_context(
         from rpg_vkr.learning.runtime import enrich
 
         context = enrich(context, text, campaign["learning_features"], remote=remote)
-    from rpg_vkr.learning.corpus import references
-
-    if not confirmed:
-        context.update(references(text))
     from rpg_vkr.world_library.narrator import retrieve as library_retrieve
 
     library_context = library_retrieve(text)
@@ -164,6 +157,9 @@ def story_payload(
     context = context or story_context(
         frame, model, text, memory=memory, campaign=campaign, history=history, confirmed=confirmed
     )
+    legacy_thinking_switch = model.casefold().startswith(
+        "qwen3"
+    ) and not model.casefold().startswith("qwen3.")
     return {
         "model": model,
         "stream": False,
@@ -183,7 +179,7 @@ def story_payload(
             {
                 "role": "user",
                 "content": render_context(context)
-                + ("\n/no_think" if model.casefold().startswith("qwen3") else ""),
+                + ("\n/no_think" if legacy_thinking_switch else ""),
             },
         ],
     }
@@ -242,10 +238,16 @@ def validate_story_text(text, *, confirmed=False, legacy=False):
         raise ResponseFormatError("В ответе недопустимая разметка или управляющие символы.")
     if re.search(r"(?im)^\s*(?:[-—#]+\s*)?(?:thought|analysis|reasoning|final)\s*:?[ \t]*$", text):
         raise ResponseFormatError("Служебная метка модели не относится к рассказу.")
+    if re.search(r"(?mi)^\s*\[(?:результат|статус|участники|объект интереса)\s*:", text):
+        raise ResponseFormatError("Служебная сводка не относится к художественному рассказу.")
     if re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", text):
         raise ResponseFormatError("В ответе посторонний язык; нужен русский текст.")
     if not re.search(r"[А-Яа-яЁё]", text):
         raise ResponseFormatError("В ответе нет русского текста.")
+    letters = re.findall(r"[^\W\d_]", text)
+    russian = re.findall(r"[А-Яа-яЁё]", text)
+    if len(letters) >= 30 and len(russian) / len(letters) < 0.7:
+        raise ResponseFormatError("В ответе слишком много текста не на русском языке.")
     if ROLL_CALCULATION.search(text):
         raise ResponseFormatError("Расчёт броска относится к панели кубика; опиши его исход.")
     if not confirmed and unsupported_numeric_claim(prose_only(text)):
