@@ -25,8 +25,8 @@ def normalize(name):
     return name.strip().lower()
 
 
-def check_password(password):
-    if not isinstance(password, str) or not 8 <= len(password) <= 128:
+def check_password(password, *, minimum=8):
+    if not isinstance(password, str) or not minimum <= len(password) <= 128:
         raise Denied(400, "invalid_password")
 
 
@@ -119,6 +119,42 @@ class CampaignAccounts:
         check_password(password)
         return self._create(name, password, "ADMIN")
 
+    def configure_account(self, name, password, role):
+        """Local operator provisioning only; deliberately absent from HTTP routes.
+
+        Supports an owner's explicit initial credential without weakening public
+        registration. Reconfiguration preserves balances and revokes old sessions.
+        No credential or verifier is returned to the caller.
+        """
+        name = normalize(name)
+        check_password(password, minimum=4)
+        if role not in ROLES:
+            raise Denied(400, "invalid_role")
+        with self.transaction() as db:
+            prior = db.execute("SELECT * FROM account WHERE name=?", (name,)).fetchone()
+            if (
+                prior
+                and prior["role"] == role
+                and hmac.compare_digest(password_hash(password, prior["salt"]), prior["verifier"])
+            ):
+                return {"name": name, "role": role, "changed": False}
+            salt = secrets.token_hex(24)
+            verifier = password_hash(password, salt)
+            if prior:
+                self._settle(db, name, self.now(), close="operator_reconfigured")
+                db.execute(
+                    "UPDATE account SET role=?,salt=?,verifier=?,failures=0,throttle=0 "
+                    "WHERE name=?",
+                    (role, salt, verifier, name),
+                )
+                db.execute("DELETE FROM auth WHERE account=?", (name,))
+            else:
+                db.execute(
+                    "INSERT INTO account(name,role,salt,verifier) VALUES(?,?,?,?)",
+                    (name, role, salt, verifier),
+                )
+        return {"name": name, "role": role, "changed": True}
+
     def _create(self, name, password, role):
         name = normalize(name)
         salt = secrets.token_hex(24)
@@ -133,7 +169,7 @@ class CampaignAccounts:
 
     def login(self, name, password):
         name = normalize(name)
-        check_password(password)
+        check_password(password, minimum=4)
         token = secrets.token_urlsafe(32)
         with self.transaction() as db:
             now = self.now()
@@ -320,7 +356,7 @@ class CampaignAccounts:
         return {"revoked": True}
 
     def change_password(self, token, old, new, confirmation):
-        check_password(old)
+        check_password(old, minimum=4)
         check_password(new)
         if new != confirmation:
             raise Denied(400, "password_mismatch")

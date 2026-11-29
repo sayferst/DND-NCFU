@@ -351,17 +351,23 @@ def main():
     serve.add_argument("--model-port", type=int, default=1234)
     admin = action.add_parser("create-admin")
     admin.add_argument("name")
+    configure = action.add_parser("configure-account")
+    configure.add_argument("name")
+    configure.add_argument("--role", choices=("ADMIN", "TESTER", "USER"), required=True)
     args = parser.parse_args()
     accounts = CampaignAccounts(args.db)
-    if args.action == "create-admin":
+    if args.action in {"create-admin", "configure-account"}:
         password = getpass("Password: ")
         if getpass("Repeat password: ") != password:
             parser.error("Passwords differ")
         try:
-            accounts.provision_admin(args.name, password)
+            if args.action == "create-admin":
+                accounts.provision_admin(args.name, password)
+            else:
+                accounts.configure_account(args.name, password, args.role)
         except Denied as error:
             parser.error(error.code)
-        print("ADMIN account created.")
+        print("Server account configured.")
         return
     with AccountServer(accounts, args.port, args.model_port) as server:
         print(f"V2 accounts available on 127.0.0.1:{server.server_port}", flush=True)

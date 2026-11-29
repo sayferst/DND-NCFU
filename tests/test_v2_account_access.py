@@ -541,3 +541,34 @@ def test_v2_campaign_browser_archives_without_touching_snapshot(
         finally:
             window.close()
             qt_app.processEvents()
+
+
+def test_operator_initial_password_is_server_only_and_public_registration_stays_strict(tmp_path):
+    accounts = CampaignAccounts(tmp_path / "accounts.sqlite3")
+    accounts.configure_account("tester", "p!42", "USER")
+    token = accounts.login("tester", "p!42")["token"]
+    assert accounts.profile(token)["remaining_ms"] == 0
+    with pytest.raises(Denied, match="invalid_password"):
+        accounts.register("new-player", "p!42", "p!42")
+    with accounts.transaction() as db:
+        row = dict(db.execute("SELECT * FROM account WHERE name='tester'").fetchone())
+        assert "password" not in row
+        assert row["verifier"] != "p!42" and len(row["verifier"]) == 64
+        assert "p!42" not in "\n".join(db.iterdump())
+    accounts.change_password(token, "p!42", PASSWORD, PASSWORD)
+    assert accounts.login("tester", PASSWORD)["name"] == "tester"
+
+
+def test_operator_configuration_is_idempotent_and_password_reset_preserves_credit(service):
+    accounts, _, admin, player = service
+    accounts.grant(admin, "player", 3600, "provision-grant-001", "fixture")
+    assert accounts.configure_account("player", PASSWORD, "USER")["changed"] is False
+    assert accounts.profile(player)["remaining_ms"] == HOUR_MS
+    assert accounts.configure_account("player", "p!42", "USER")["changed"] is True
+    with pytest.raises(Denied, match="session_invalid"):
+        accounts.profile(player)
+    replacement = accounts.login("player", "p!42")["token"]
+    assert accounts.profile(replacement)["remaining_ms"] == HOUR_MS
+    from server.v2_accounts import routes
+
+    assert "configure-account" not in routes(accounts)
