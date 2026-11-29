@@ -127,6 +127,11 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
     brief, campaign = brief or {}, campaign or {}
     prose, normal = prose_only(text), player_text.casefold().replace("ё", "е")
     issues = []
+    if (
+        re.search(r"(?m)^[^\n]{0,500}\s×\s*\d+(?:[.;,][^\n]*)?\s*$", text)
+        or re.search(r"\b(?:HP|MP|ST)\b\s*[:=]?\s*\d+(?:\s*/\s*\d+)?", text, re.I)
+    ) and not re.search(r"инвентар|список|перечис|сколько", normal):
+        issues.append("Не вставляй строку инвентаря в рассказ о действии. Опиши предмет словами.")
     from rpg_vkr.narrative.story_prompt import writing_profile
 
     if writing_profile("", player_text)["name"] == "concise-ru-1":
@@ -208,7 +213,17 @@ def check_story_quality(text, frame, player_text, *, brief=None, previous=(), ca
         re.I,
     ):
         issues.append("Квитанция не подтверждает магическую причину неудачного взятия.")
-    if "unlock" in steps and re.search(
+    uninspected_unlock = any(
+        step["operation"] == "unlock"
+        and not any(
+            seen["operation"] == "look"
+            and seen["status"] == "completed"
+            and seen.get("target") == step.get("target")
+            for seen in receipt.get("steps", ())
+        )
+        for step in receipt.get("steps", ())
+    )
+    if uninspected_unlock and re.search(
         r"\b(?:внутри\s+(?:сундук\w*\s+)?(?:пуст\w*|леж\w*|нет|вид\w*)|"
         r"на дне\s+(?:вид\w*|леж\w*|сундук\w*)|"
         r"вы\s+(?:заглядываете|видите)\s+внутрь)\b",

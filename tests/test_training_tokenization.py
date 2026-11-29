@@ -157,7 +157,12 @@ def test_bad_data_rejected_before_model_weight_allocation(tmp_path, monkeypatch)
     monkeypatch.setitem(
         sys.modules,
         "peft",
-        SimpleNamespace(LoraConfig=None, get_peft_model=None, prepare_model_for_kbit_training=None),
+        SimpleNamespace(
+            LoraConfig=None,
+            PeftModel=None,
+            get_peft_model=None,
+            prepare_model_for_kbit_training=None,
+        ),
     )
     monkeypatch.setitem(
         sys.modules,

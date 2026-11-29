@@ -51,6 +51,17 @@ def test_editable_instruction_is_loaded_for_each_request_and_core_rules_remain(
     )
 
 
+def test_standard_writer_uses_a_compact_role_but_an_edited_master_is_preserved(monkeypatch):
+    import rpg_vkr.narrative.instructions as instructions
+
+    default = instructions.load_instructions()
+    assert instructions.instruction_hash(default) == instructions.DEFAULT_MASTER_REVISION
+    assert len(instructions.load_story_instructions()) < len(default) // 2
+    changed = default + "\nОсобое пожелание владельца: лаконичные морские истории."
+    monkeypatch.setattr(instructions, "load_instructions", lambda: changed)
+    assert instructions.load_story_instructions() == changed
+
+
 @pytest.mark.parametrize(
     "raw",
     [b"", b"\x98", b"a\x00b", b"x" * 65537],

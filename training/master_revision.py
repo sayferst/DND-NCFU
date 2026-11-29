@@ -59,11 +59,13 @@ def corrections():
         }
 
 
-def holdouts():
+def holdouts(places=PLACES, *, label_offset=101):
     from rpg_vkr.domain.receipts import receipt
+    from rpg_vkr.narrative.context import build_frame
+    from rpg_vkr.narrative.master import campaign_context
     from rpg_vkr.narrative.presentation import present_turn
 
-    for index, place in enumerate(PLACES):
+    for index, place in enumerate(places):
         for case, (seed, operation, args) in enumerate(
             (
                 (12, "unlock", {"target": "chest"}),
@@ -72,11 +74,11 @@ def holdouts():
                 (31, "sneak", {"destination": "destination"}),
             )
         ):
-            box, exit_name = f"Футляр с клеймом {index + 101}", f"Проход за {place.lower()}"
+            number = index + label_offset
+            box, exit_name = f"Футляр с клеймом {number}", f"Проход за {place.lower()}"
             session = world(seed, place, exit_name, box, "Дежурный")
-            before = session.interaction_state().context()
             player = (
-                f"Проверяю замок футляра с клеймом {index + 101}, пытаюсь открыть."
+                f"Проверяю замок футляра с клеймом {number}, пытаюсь открыть."
                 if operation == "unlock"
                 else f"Стараюсь пройти незамеченным в {exit_name.lower()}."
             )
@@ -86,9 +88,9 @@ def holdouts():
             assert success == (seed == 12)
             if operation == "unlock":
                 answer = (
-                    f"Замок футляра с клеймом {index + 101} открылся. Крышку ещё не поднимали."
+                    f"Замок футляра с клеймом {number} открылся. Крышку ещё не поднимали."
                     if success
-                    else f"Футляр с клеймом {index + 101} остаётся запертым."
+                    else f"Футляр с клеймом {number} остаётся запертым."
                 )
             else:
                 answer = (
@@ -104,7 +106,12 @@ def holdouts():
                 "topic": operation,
                 "length_hint": "Два-три предложения, никаких формул кубика",
                 "approval_status": "authored_reference",
-                "public_context": {"location": place, "scene": pack(before)},
+                "public_context": {
+                    "location": session.current_place_name,
+                    "scene": build_frame(session).scene,
+                },
+                "engine_frame": build_frame(session).to_dict(),
+                "engine_campaign": campaign_context(session, query=player),
                 "player_message": player,
                 "engine_receipt": {
                     **record,

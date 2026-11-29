@@ -42,7 +42,7 @@ def install_narrator_panels(window):
         plain_label(
             "ИИ-мастер понимает обычную речь и отвечает художественным текстом. "
             "Мастер создаёт детали и реакции NPC; механику и изменения ресурсов проверяет движок. "
-            "Для игры нужен включённый облачный мастер. "
+            "Для игры включите локальную модель или настроенное облачное подключение. "
             "Без подключения доступны сохранения, дневник и просмотр знаний."
         )
     )
@@ -119,7 +119,7 @@ def install_narrator_panels(window):
     window.cancel_narration_button = QPushButton("Отменить ожидание")
     page.addWidget(window.cancel_narration_button)
     window.narrator_status = plain_label(
-        "Мастер выключен. Настройте облачное подключение для игры."
+        "Мастер выключен. Выберите локальное или облачное подключение для игры."
     )
     page.addWidget(window.narrator_status)
     window.narrator_metrics = plain_label("Метрики генерации: запросов пока нет.")

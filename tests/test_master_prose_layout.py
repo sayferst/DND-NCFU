@@ -75,7 +75,9 @@ def test_story_request_keeps_world_wishes_separate_from_system_instructions():
 )
 def test_concise_request_does_not_select_large_generation_budget(text):
     model = "~deepseek/deepseek-v4-flash-latest"
-    assert writing_profile(model, text)["num_predict"] == writing_profile(model)["num_predict"]
+    profile = writing_profile(model, text)
+    assert profile["name"] == "concise-ru-1"
+    assert 0 < profile["num_predict"] < writing_profile(model)["num_predict"]
     assert (
         writing_profile(model, text)["num_predict"]
         < writing_profile(model, "подробнее")["num_predict"]

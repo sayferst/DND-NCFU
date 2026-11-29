@@ -77,6 +77,7 @@ def world(seed, location, destination, chest, npc, *, owner_rules=0):
 def examples(policy):
     from rpg_vkr.domain.receipts import receipt
     from rpg_vkr.narrative.context import build_frame
+    from rpg_vkr.narrative.master import campaign_context
     from rpg_vkr.narrative.presentation import present_turn
     from rpg_vkr.narrative.story_quality import check_story_quality
 
@@ -116,7 +117,6 @@ def examples(policy):
         )
         for i, (seed, command, args, player, response) in enumerate(cases, 1):
             s = world(seed, location, destination, chest, npc)
-            before = build_frame(s).scene
             turn = s.perform_gameplay(command, args, f"example-{i}", action=player)
             outcome = receipt(s)
             if not outcome["committed"] or len(outcome["dice"]) != 1:
@@ -132,7 +132,12 @@ def examples(policy):
                 "topic": command,
                 "length_hint": "До трёх предложений, по исходу действия",
                 "approval_status": "authored_reference",
-                "public_context": {"location": location, "scene": before},
+                "public_context": {
+                    "location": s.current_place_name,
+                    "scene": build_frame(s).scene,
+                },
+                "engine_frame": build_frame(s).to_dict(),
+                "engine_campaign": campaign_context(s, query=player),
                 "engine_receipt": {
                     **outcome,
                     "source": "engine_replay",
@@ -148,6 +153,7 @@ def accessories(policy):
     from rpg_vkr.domain.interactions import Step, WorldPlan
     from rpg_vkr.domain.receipts import receipt
     from rpg_vkr.narrative.context import build_frame
+    from rpg_vkr.narrative.master import campaign_context
     from rpg_vkr.narrative.presentation import present_turn
     from rpg_vkr.narrative.story_quality import check_story_quality
 
@@ -222,8 +228,10 @@ def accessories(policy):
             "approval_status": "authored_reference",
             "public_context": {
                 "location": place,
-                "scene": f"Смотритель погиб. У него {item.lower()}; {detail}.",
+                "scene": build_frame(session).scene,
             },
+            "engine_frame": build_frame(session).to_dict(),
+            "engine_campaign": campaign_context(session, query=player),
             "engine_receipt": {
                 **record,
                 "source": "engine_replay",

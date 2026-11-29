@@ -24,3 +24,25 @@ def test_engine_holdouts_include_real_success_and_failure_receipts():
         assert outcomes.count(True) == outcomes.count(False) == 24
     assert all(row["engine_receipt"]["committed"] for row in records)
     assert all(len(row["engine_receipt"]["dice"]) == 1 for row in records)
+
+
+def test_writer_sees_the_destination_after_sneaking_and_not_the_old_guard():
+    records = list(holdouts())
+    moved = [r for r in records if r["topic"] == "sneak" and r["expectation"]["succeeded"]]
+    assert len(moved) == 24
+    for row in moved:
+        assert row["public_context"]["location"] == row["expectation"]["place"]
+        assert row["engine_frame"]["location"] == row["expectation"]["place"]
+        assert not row["engine_frame"]["visible_actors"]
+        assert "Других людей не видно" in row["public_context"]["scene"]
+
+
+def test_taken_accessory_is_in_the_writer_inventory_after_the_interaction():
+    from training.master_corpus_engine import accessories
+
+    records = list(accessories("gemma-master-v1"))
+    assert len(records) == 4
+    for row in records:
+        assert row["engine_receipt"]["committed"]
+        assert row["engine_frame"]["inventory"]
+        assert "Смотритель погиб. У него" not in row["public_context"]["scene"]

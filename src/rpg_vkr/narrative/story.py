@@ -6,7 +6,7 @@ from copy import deepcopy
 
 from rpg_vkr.domain.director import Proposal, StoryFact, mechanical_commands
 from rpg_vkr.narrative.failures import NarrativeConflict, ResponseFormatError
-from rpg_vkr.narrative.instructions import load_instructions
+from rpg_vkr.narrative.instructions import load_story_instructions
 from rpg_vkr.narrative.routing import addressed_to_master, simple_action
 from rpg_vkr.narrative.speech import speech_details
 from rpg_vkr.narrative.story_prompt import (
@@ -146,7 +146,8 @@ def story_context(
         context = enrich(context, text, campaign["learning_features"], remote=remote)
     from rpg_vkr.learning.corpus import references
 
-    context.update(references(text))
+    if not confirmed:
+        context.update(references(text))
     from rpg_vkr.world_library.narrator import retrieve as library_retrieve
 
     library_context = library_retrieve(text)
@@ -178,7 +179,7 @@ def story_payload(
             "num_thread": 4,
         },
         "messages": [
-            {"role": "system", "content": load_instructions() + "\n\n" + STORY_CONTRACT},
+            {"role": "system", "content": load_story_instructions() + "\n\n" + STORY_CONTRACT},
             {
                 "role": "user",
                 "content": render_context(context)
@@ -344,6 +345,22 @@ def checked_result_fallback(context):
         if steps.get("look") == "not_executed":
             result += " Осмотреть его не удалось."
         return result
+    if steps.get("take") == "completed":
+        return "Теперь предмет у вас." + (
+            " Вы осматриваете его." if steps.get("look") == "completed" else ""
+        )
+    if "unlock" in steps:
+        return (
+            "Замок поддался."
+            if steps["unlock"] == "completed"
+            else "Замок не поддаётся и остаётся заперт."
+        )
+    if "sneak" in steps:
+        return (
+            "Вам удаётся незаметно пройти дальше."
+            if steps["sneak"] == "completed"
+            else "Попытка пройти незаметно не удалась. Вы остаётесь на прежнем месте."
+        )
     attacks = [entry for entry in context.get("resolution", ()) if entry.get("hit") is not None]
     if not attacks:
         return ""

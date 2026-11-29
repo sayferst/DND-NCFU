@@ -25,9 +25,9 @@ def sha256(raw):
 
 def messages(row):
     scene = row["public_context"]
+    if "runtime_messages" in row:
+        return row["runtime_messages"]
     if row.get("task") == "catalog_creation":
-        if "runtime_messages" in row:
-            return row["runtime_messages"]
         from rpg_vkr.narrative.catalog_protocol import creation_messages
 
         return creation_messages(scene, row["player_message"])
