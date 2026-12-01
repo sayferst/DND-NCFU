@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "sequence": 6,
-  "issued": 1796095334,
-  "expires": 1796700134,
-  "endpoint": "https://cyrym-95-188-155-163.free.pinggy.net/api/v1",
-  "signature": "dAxQ3+vKd3ypJd2bieuAco1/isY7Lklj8VXIFIGzaVXXEjL49n6GfXG+zJx2rJyjIBR2zx1hMNbb5ee1THaHBw=="
+  "sequence": 7,
+  "issued": 1796095483,
+  "expires": 1796700283,
+  "endpoint": "https://fczpi-95-188-155-163.run.pinggy-free.link/api/v1",
+  "signature": "KmNoDY4Zq5VzNtSIvtHze+QHG7yq1M1WBYmLFM18yk/Ap6AJlr3cgBogiZeTEMFaA/B8Kb76BbsT4PBSMJu+Cg=="
 }
