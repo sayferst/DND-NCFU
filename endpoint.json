@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "sequence": 18,
-  "issued": 1796474806,
-  "expires": 1797079606,
-  "endpoint": "https://naeiu-193-27-19-5.free.pinggy.net/api/v1",
-  "signature": "VVPHQeJMq0dzwnd1n0ZiARnRNtGBVKH8FpSt0jiP8r0sJpjjBr5t+UT1kgPtK6l6Qvq74/Z+wJjVKq8cP1NPCA=="
+  "sequence": 19,
+  "issued": 1796477819,
+  "expires": 1797082619,
+  "endpoint": "https://hdvrw-193-27-19-5.free.pinggy.net/api/v1",
+  "signature": "JMP64XS/qe2rEzXHlX2iOFw09nTz3XO+HJrpNSbJAD84gYrZIbg4schgOCqV+uzdLYpY+bz2LrIn7SS+64JGAA=="
 }
