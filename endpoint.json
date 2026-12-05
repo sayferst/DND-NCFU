@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "sequence": 17,
-  "issued": 1796466355,
-  "expires": 1797071155,
-  "endpoint": "https://sausj-193-27-19-5.run.pinggy-free.link/api/v1",
-  "signature": "3nd/0hydcuuWpu0VfZqCifSd+R6EW+LzTIKod0c/4XK7RDZsU2LvirGrnipN3cFiOqNSvEVzarna4DBAS7NYDw=="
+  "sequence": 18,
+  "issued": 1796474806,
+  "expires": 1797079606,
+  "endpoint": "https://naeiu-193-27-19-5.free.pinggy.net/api/v1",
+  "signature": "VVPHQeJMq0dzwnd1n0ZiARnRNtGBVKH8FpSt0jiP8r0sJpjjBr5t+UT1kgPtK6l6Qvq74/Z+wJjVKq8cP1NPCA=="
 }
