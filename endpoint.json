@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "sequence": 19,
-  "issued": 1796477819,
-  "expires": 1797082619,
-  "endpoint": "https://hdvrw-193-27-19-5.free.pinggy.net/api/v1",
-  "signature": "JMP64XS/qe2rEzXHlX2iOFw09nTz3XO+HJrpNSbJAD84gYrZIbg4schgOCqV+uzdLYpY+bz2LrIn7SS+64JGAA=="
+  "sequence": 20,
+  "issued": 1796480827,
+  "expires": 1797085627,
+  "endpoint": "https://scmxg-193-27-19-5.free.pinggy.net/api/v1",
+  "signature": "rcoW3MTOr4iKPWwgTCGZeBjBONmeHY5HZS8rTnsHj+GWum8F84U2t9yWsfzeC+vHOYDAwwscJvnohT+jhRsgAA=="
 }
